@@ -72,6 +72,7 @@ class Job:
 
 jobs: dict[str, Job] = {}
 jobs_lock = threading.Lock()
+live_gate = {"active": False}
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rumble")
 model_lock = threading.Lock()
 
@@ -230,6 +231,11 @@ def home():
     return FileResponse(ROOT / "static" / "index.html")
 
 
+@app.get("/favicon.ico")
+def favicon():
+    return FileResponse(ROOT / "static" / "icon.svg", media_type="image/svg+xml")
+
+
 @app.get("/manifest.webmanifest")
 def manifest():
     return FileResponse(ROOT / "static" / "manifest.webmanifest", media_type="application/manifest+json")
@@ -250,6 +256,8 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja")):
         raise HTTPException(400, "対応する音声形式ではありません")
     cleanup_jobs()
     with jobs_lock:
+        if live_gate["active"]:
+            raise HTTPException(409, "マイクのリアルタイム認識中です。停止後に音声ファイルを処理してください")
         active = sum(j.state in {"queued", "running"} for j in jobs.values())
         if active >= MAX_QUEUE:
             raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
@@ -268,6 +276,8 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja")):
         job = Job(id=uuid.uuid4().hex, name=filename, language=language,
                   source=source, directory=directory)
         with jobs_lock:
+            if live_gate["active"]:
+                raise HTTPException(409, "リアルタイム認識中はファイルを処理できません")
             jobs[job.id] = job
         worker.submit(run_job, job)
         return {"job_id": job.id}
@@ -295,3 +305,8 @@ def cancel_job(job_id: str):
         job.cancelled.set()
         job.message = "キャンセルを要求しました（現在の区間終了後に停止）"
     return job.public()
+
+
+# A single live capture session is mutually exclusive with queued file jobs.
+from live import install_live_routes
+install_live_routes(app, engine, jobs, jobs_lock, live_gate)

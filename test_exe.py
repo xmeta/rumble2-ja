@@ -70,8 +70,34 @@ def main():
         if "今日は" not in text or "天気" not in text:
             raise RuntimeError(f"Unexpected transcription: {text}")
         print("EXE_JAPANESE_ASR_OK", repr(text), flush=True)
+        # Verify that the packaged EXE also serves the microphone WebSocket,
+        # using the same real GPU model rather than a mocked recognizer.
+        import wave
+        import numpy as np
+        from websockets.sync.client import connect
+        with wave.open(str(WAV), "rb") as wav:
+            pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
+        with connect(f"ws://127.0.0.1:{port}/api/live",
+                     origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
+            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000}))
+            for pos in range(0, len(pcm), 4096):
+                ws.send(pcm[pos:pos+4096].astype("<f4").tobytes())
+            ws.send(json.dumps({"type":"stop"}))
+            events = []
+            while True:
+                event = json.loads(ws.recv(timeout=120))
+                events.append(event)
+                if event["type"] in {"finished", "error"}:
+                    break
+        if events[-1]["type"] != "finished":
+            raise RuntimeError("EXE live recognition failed: " + str(events))
+        live_text = " ".join(item["text"] for item in events if item["type"] == "segment")
+        if "今日は" not in live_text or "天気" not in live_text:
+            raise RuntimeError("EXE live transcription mismatch: " + live_text)
+        print("EXE_LIVE_JAPANESE_ASR_OK", repr(live_text), flush=True)
         print("EXE_ELAPSED", round(time.monotonic()-start, 2), flush=True)
-        return {"passed": True, "text": text, "port": port, "elapsed_seconds": round(time.monotonic() - start,2)}
+        return {"passed": True, "text": text, "live_passed": True, "live_text": live_text,
+                "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
     finally:
         p.terminate()
         try:
