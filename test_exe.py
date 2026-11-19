@@ -12,7 +12,9 @@ import psutil
 import requests
 
 ROOT = Path(__file__).resolve().parent
-EXE = ROOT / "dist" / "RumbleJapanese" / "RumbleJapanese.exe"
+EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get(
+    "RUMBLE_EXE_TEST_PATH", str(ROOT / "dist" / "RumbleJapanese" / "RumbleJapanese.exe")
+))
 WAV = ROOT / "testdata" / "short-ja.wav"
 
 
@@ -99,7 +101,7 @@ def main():
             raise RuntimeError("EXE live transcription mismatch: " + live_text)
         print("EXE_LIVE_JAPANESE_ASR_OK", repr(live_text), flush=True)
         print("EXE_ELAPSED", round(time.monotonic()-start, 2), flush=True)
-        return {"passed": True, "text": text, "live_passed": True, "live_text": live_text,
+        return {"passed": True, "tested_exe": str(EXE.resolve()), "text": text, "live_passed": True, "live_text": live_text,
                 "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
     finally:
         p.terminate()

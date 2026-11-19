@@ -3,21 +3,21 @@
 ## 起動
 
 1. Windowsデスクトップの **Rumble 日本語文字起こし (Windows)** をダブルクリックします。
-2. または `D:\Codex\rumble2-ja-windows\dist\RumbleJapanese\RumbleJapanese.exe` を直接実行します。
+2. または `D:\Codex\rumble2-ja-windows\dist_lean\RumbleJapanese\RumbleJapanese.exe` を直接実行します（軽量版）。
 3. Windows標準のWebView2を利用した日本語ウィンドウが表示されます。
 4. 音声ファイルをドラッグ＆ドロップ、またはマイクで録音し、「文字起こしを開始」。
 5. **リアルタイム認識**：左側の「ライブ文字起こし」タブから「ライブ認識を開始」を押し、Windowsのマイク使用許可を与えます。話している間に、数秒単位で認識結果が追記されます。「終了して確定」を押すと、残りの音声も処理します。
 6. 結果をコピーするか、TXTで保存します。
 7. ウィンドウを閉じると推論サーバーが終了します。
 
-**WSL、Linux、別途のPythonインストールは不要です。** 推論はWindows環境のCUDAまたはCPU上で実行します。推論用モデルも同梱しています。今回の配布フォルダーのサイズは約6.0GBです。DLL・依存ライブラリの収集を広めにしたため、サイズ最適化の余地があります。
+**WSL、Linux、別途のPythonインストールは不要です。** 推論はWindows環境のCUDAまたはCPU上で実行します。推論用モデルも同梱しています。軽量版の配布フォルダーは約5.4GB（従来版約6.0GB）です。CUDA DLLが最大の容量要因です。
 
 ## 配布
 
 本アプリはフォルダー配布です。`RumbleJapanese.exe` のみをコピーせず、必ず以下のディレクトリを丸ごと保持してください：
 
 ```text
-dist/
+dist_lean/
 └── RumbleJapanese/
     ├── RumbleJapanese.exe   ← これをダブルクリック
     ├── _internal/            ← Pythonランタイムと依存ライブラリ
@@ -57,3 +57,32 @@ VAD依存の追加: `.venv\Scripts\python.exe -m pip install silero-vad==6.2.1`�
 - FFmpeg: https://ffmpeg.org/legal.html — 配布するビルドの構成によってGPL/LGPL等の義務が変わります。再配布前に必ず確認してください。
 
 本アプリはReson8公式製品ではありません。
+
+## 軽量版ビルド
+
+通常の `build_native.cmd` は従来版を再生成するために残しています。
+`build_lean.cmd` は `RumbleJapanese-lean.spec` を用い、現行ビルド環境にある不要な
+学習・画像認識・分析・実験用パッケージを除外して、
+`dist_lean\RumbleJapanese` に**別の候補版**を作ります。
+
+CUDAで使用するPyTorchランタイム・Rumbleモデル・Silero VAD・FFmpegは維持します。
+RTX 2070 SUPERで利用するため、無検証のCUDA DLL除去やCPU版PyTorchへの置き換えは行いません。
+
+Windows側の開発環境で実行:
+
+```bat
+cd /d D:\Codex\rumble2-ja-windows
+build_lean.cmd
+.venv\Scripts\python.exe test_exe.py dist_lean\RumbleJapanese\RumbleJapanese.exe
+```
+
+`test_exe.py` はオフライン設定で候補EXEを実際に起動し、
+**音声ファイル認識・ライブ音声WebSocket・日本語認識結果**を検証します。
+動作確認前に既存の `dist\RumbleJapanese` を上書きしないでください。
+ライセンスファイルおよび `model` と `_internal` を含むフォルダー全体が配布単位です。
+
+なお、旧版と軽量版の両方を保持するとディスク使用量は一時的に増えます。
+
+実測（`du -sh`）：従来版約6.0GB、軽量版約5.4GB。約600MBを削減しました。PyTorchのCUDA DLL約4GBは維持します。RTX 2070 SUPERでの音声ファイル認識、Silero VAD付きライブ認識、オフライン実行を検証済みです。
+
+Windowsによって既存の配布フォルダーがロックされていることがあるため、移動・上書きはしません。`create_shortcut.py --variant optimized` でデスクトップショートカットを軽量版へ切り替えます。`create_shortcut.py --variant full` で従来版へ戻せます。両方を保持するためディスク使用量は増えます。

@@ -9,4 +9,7 @@ ffmpeg.exe
 testdata/
 *.log
 *.spec
+!RumbleJapanese-lean.spec
+build_lean/
+dist_lean/
 exe_test_result.json
