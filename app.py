@@ -1,0 +1,297 @@
+"""Rumble-2-Flash Japanese local transcription server (WSL2 / Windows)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator
+
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+ROOT = Path(__file__).resolve().parent
+MODEL_ID = "Reson8/Rumble-2-Flash"
+APP_HOME = Path(os.environ.get("RUMBLE_APP_HOME", ROOT))
+LOCAL_MODEL = APP_HOME / "model"
+MODEL_SOURCE = str(LOCAL_MODEL) if LOCAL_MODEL.is_dir() else MODEL_ID
+CHUNK_SECONDS = 24
+MAX_AUDIO_SECONDS = 3 * 60 * 60
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_QUEUE = 3
+PORT = 18765
+LANGUAGES = {"auto": None, "ja": "Japanese", "en": "English", "zh": "Chinese", "ko": "Korean"}
+EXTENSIONS = {".wav", ".mp3", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".flac", ".webm", ".wma", ".mov", ".mkv"}
+logger = logging.getLogger("rumble")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass
+class Job:
+    id: str
+    name: str
+    language: str
+    source: Path
+    directory: Path
+    state: str = "queued"
+    message: str = "処理待ち"
+    progress: int = 0
+    text: str = ""
+    duration: float | None = None
+    chunks_done: int = 0
+    chunks_total: int = 0
+    error: str | None = None
+    created_at: float = field(default_factory=time.time)
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+    def public(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "state": self.state,
+            "message": self.message, "progress": self.progress,
+            "text": self.text, "duration": self.duration,
+            "chunks_done": self.chunks_done, "chunks_total": self.chunks_total,
+            "error": self.error,
+        }
+
+
+jobs: dict[str, Job] = {}
+jobs_lock = threading.Lock()
+worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rumble")
+model_lock = threading.Lock()
+
+
+class ModelEngine:
+    def __init__(self) -> None:
+        self.model = None
+        self.processor = None
+        self.device = "未起動"
+        self.load_error = None
+
+    def load(self) -> None:
+        with model_lock:
+            if self.model is not None:
+                return
+            import torch
+            from transformers import AutoModelForMultimodalLM, AutoProcessor
+
+            preference = os.environ.get("RUMBLE_DEVICE", "auto").lower()
+            if preference not in {"auto", "cuda", "cpu"}:
+                raise ValueError("RUMBLE_DEVICE は auto / cuda / cpu のいずれかです")
+            if preference == "cuda" and not torch.cuda.is_available():
+                raise RuntimeError("CUDA が利用できません。RUMBLE_DEVICE=cpu に変更してください")
+            use_cuda = preference != "cpu" and torch.cuda.is_available()
+            device = "cuda" if use_cuda else "cpu"
+            dtype = torch.float16 if use_cuda else torch.float32
+            logger.info("Loading model %s on %s (%s)", MODEL_ID, device, dtype)
+            self.processor = AutoProcessor.from_pretrained(MODEL_SOURCE, local_files_only=LOCAL_MODEL.is_dir())
+            try:
+                model = AutoModelForMultimodalLM.from_pretrained(
+                    MODEL_SOURCE, dtype=dtype, attn_implementation="sdpa", local_files_only=LOCAL_MODEL.is_dir()
+                )
+                self.model = model.to(device).eval()
+                self.device = "NVIDIA GPU (FP16)" if use_cuda else "CPU (FP32)"
+                logger.info("Model ready: %s", self.device)
+            except Exception:
+                self.model = None
+                self.processor = None
+                if use_cuda:
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                raise
+
+    def transcribe(self, audio: np.ndarray, language: str) -> str:
+        self.load()
+        import torch
+
+        # The model's API accepts mono 16 kHz float32 NumPy audio.
+        options = {"audio": audio}
+        if LANGUAGES[language]:
+            options["language"] = LANGUAGES[language]
+        inputs = self.processor.apply_transcription_request(**options)
+        inputs = inputs.to(self.model.device, dtype=self.model.dtype)
+        with torch.inference_mode():
+            output = self.model.generate(**inputs, max_new_tokens=512, do_sample=False)
+        generated = output[:, inputs["input_ids"].shape[-1]:]
+        result = self.processor.decode(generated, return_format="transcription_only")
+        return str(result[0]).strip() if result else ""
+
+
+engine = ModelEngine()
+
+
+def convert_to_wav(source: Path, destination: Path) -> tuple[int, float]:
+    """Decode with ffmpeg into a standardized WAV; no shell invocation."""
+    cmd = [
+        os.environ.get("RUMBLE_FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
+        "-c:a", "pcm_s16le", str(destination),
+    ]
+    try:
+        completed = subprocess.run(cmd, capture_output=True, text=True, timeout=360)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("音声変換がタイムアウトしました") from exc
+    if completed.returncode != 0 or not destination.is_file():
+        raise ValueError("対応していない音声ファイル、または破損したファイルです: " + completed.stderr[-240:])
+    with wave.open(str(destination), "rb") as stream:
+        sample_rate = stream.getframerate()
+        duration = stream.getnframes() / sample_rate
+        if stream.getnchannels() != 1 or stream.getsampwidth() != 2:
+            raise ValueError("音声データの変換結果が不正です")
+    if duration <= 0:
+        raise ValueError("音声データが空です")
+    if duration > MAX_AUDIO_SECONDS:
+        raise ValueError("音声は3時間以内にしてください")
+    return sample_rate, duration
+
+
+def split_ranges(total_frames: int, sample_rate: int) -> list[tuple[int, int]]:
+    """24-sec slices; search for low energy within +/- 1.5s by caller."""
+    max_frames = int(CHUNK_SECONDS * sample_rate)
+    return [(start, min(start + max_frames, total_frames))
+            for start in range(0, total_frames, max_frames)]
+
+
+def iter_audio_chunks(filename: Path) -> Iterator[np.ndarray]:
+    """Stream WAV chunks rather than load an hours-long file into RAM."""
+    with wave.open(str(filename), "rb") as stream:
+        sr, frames = stream.getframerate(), stream.getnframes()
+        for start, end in split_ranges(frames, sr):
+            stream.setpos(start)
+            data = stream.readframes(end - start)
+            yield np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+
+
+def run_job(job: Job) -> None:
+    try:
+        if job.cancelled.is_set():
+            raise Cancelled()
+        job.state, job.message, job.progress = "running", "音声形式を変換しています", 2
+        wav = job.directory / "audio-16k.wav"
+        _, job.duration = convert_to_wav(job.source, wav)
+        job.source.unlink(missing_ok=True)
+        with wave.open(str(wav), "rb") as stream:
+            job.chunks_total = len(split_ranges(stream.getnframes(), stream.getframerate()))
+        job.message, job.progress = "モデルを読み込んでいます（初回はダウンロード）", 5
+        engine.load()
+        for i, audio in enumerate(iter_audio_chunks(wav)):
+            if job.cancelled.is_set():
+                raise Cancelled()
+            job.message = f"文字起こし中：{i+1}/{job.chunks_total} 区間"
+            phrase = engine.transcribe(audio, job.language)
+            if phrase:
+                job.text += ("\n" if job.text else "") + phrase
+            job.chunks_done = i + 1
+            job.progress = 5 + int(95 * (i + 1) / job.chunks_total)
+        job.state, job.message, job.progress = "done", "完了", 100
+    except Cancelled:
+        job.state, job.message = "cancelled", "キャンセルしました"
+    except Exception as exc:
+        logger.exception("Transcription failed")
+        error = str(exc)
+        if "out of memory" in error.lower() or "cuda error" in error.lower():
+            error += "\nGPUメモリが不足しています。他のGPUアプリを閉じるか、RUMBLE_DEVICE=cpu で起動してください。"
+        job.state, job.message, job.error = "error", "失敗しました", error[:900]
+    finally:
+        shutil.rmtree(job.directory, ignore_errors=True)
+
+
+def cleanup_jobs() -> None:
+    now = time.time()
+    with jobs_lock:
+        stale = [key for key, job in jobs.items() if job.state in {"done", "error", "cancelled"} and now - job.created_at > 3600]
+        for key in stale:
+            jobs.pop(key, None)
+
+
+app = FastAPI(title="Rumble 日本語文字起こし", docs_url=None, redoc_url=None)
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+
+@app.get("/")
+def home():
+    return FileResponse(ROOT / "static" / "index.html")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(ROOT / "static" / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "model": MODEL_ID, "device": engine.device,
+            "model_loaded": engine.model is not None, "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
+
+
+@app.post("/api/transcribe", status_code=202)
+async def submit(audio: UploadFile = File(...), language: str = Form("ja")):
+    if language not in LANGUAGES:
+        raise HTTPException(400, "言語設定が不正です")
+    filename = Path((audio.filename or "recording.webm").replace("\\", "/")).name[:120]
+    if Path(filename).suffix.lower() not in EXTENSIONS:
+        raise HTTPException(400, "対応する音声形式ではありません")
+    cleanup_jobs()
+    with jobs_lock:
+        active = sum(j.state in {"queued", "running"} for j in jobs.values())
+        if active >= MAX_QUEUE:
+            raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
+    directory = Path(tempfile.mkdtemp(prefix="rumble_"))
+    source = directory / ("source" + Path(filename).suffix.lower())
+    try:
+        size = 0
+        with source.open("wb") as out:
+            while chunk := await audio.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "ファイルは512MB以下にしてください")
+                out.write(chunk)
+        if not size:
+            raise HTTPException(400, "空のファイルです")
+        job = Job(id=uuid.uuid4().hex, name=filename, language=language,
+                  source=source, directory=directory)
+        with jobs_lock:
+            jobs[job.id] = job
+        worker.submit(run_job, job)
+        return {"job_id": job.id}
+    except Exception:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    finally:
+        await audio.close()
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "ジョブが見つかりません")
+    return job.public()
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "ジョブが見つかりません")
+    if job.state in {"running", "queued"}:
+        job.cancelled.set()
+        job.message = "キャンセルを要求しました（現在の区間終了後に停止）"
+    return job.public()

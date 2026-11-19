@@ -1,0 +1,17 @@
+@echo off
+setlocal
+chcp 65001 >nul
+cd /d D:\Codex\rumble2-ja-windows
+if not exist _tmp mkdir _tmp
+set "TEMP=D:\Codex\rumble2-ja-windows\_tmp"
+set "TMP=D:\Codex\rumble2-ja-windows\_tmp"
+set "PIP_CACHE_DIR=D:\Codex\rumble2-ja-windows\_tmp\pip"
+set "PYTHONUTF8=1"
+call .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name RumbleJapanese --add-data "static;static" --collect-submodules "transformers.models.qwen3_asr" --collect-data "transformers" --collect-all "webview" --collect-binaries "torch" --hidden-import "pythonnet" windows_main.py
+if errorlevel 1 exit /b 1
+copy /y ffmpeg.exe dist\RumbleJapanese\ffmpeg.exe >nul
+if not exist dist\RumbleJapanese\model mkdir dist\RumbleJapanese\model
+xcopy /y /s /e /q model dist\RumbleJapanese\model >nul
+echo.
+echo BUILD_OK D:\Codex\rumble2-ja-windows\dist\RumbleJapanese\RumbleJapanese.exe
+endlocal

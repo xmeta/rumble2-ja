@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+_tmp/
+build/
+dist/
+model/
+ffmpeg.exe
+testdata/
+*.log
+*.spec
