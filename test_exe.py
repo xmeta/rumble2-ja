@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -21,7 +22,9 @@ def main():
     if not WAV.exists():
         raise SystemExit("Test wave missing")
     start = time.monotonic()
-    p = subprocess.Popen([str(EXE)], cwd=str(EXE.parent))
+    # Verify that both the ASR model and Silero VAD are entirely local.
+    offline = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    p = subprocess.Popen([str(EXE)], cwd=str(EXE.parent), env=offline)
     print("EXE pid:", p.pid, flush=True)
     try:
         port = None

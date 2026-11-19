@@ -163,3 +163,9 @@ def test_file_upload_rejected_while_microphone_active():
         assert response.status_code==409
     finally:
         with jobs_lock:live_gate["active"]=False
+
+
+def test_real_silero_rejects_stationary_noise():
+    # A noisy microphone used to trigger the RMS-only fallback recognizer.
+    noise = np.random.default_rng(23).normal(0, 0.018, 16000 * 9).astype(np.float32)
+    assert add_audio(SileroSpeechSegmenter(), noise) == []

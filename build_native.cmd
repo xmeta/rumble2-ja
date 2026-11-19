@@ -12,6 +12,8 @@ if errorlevel 1 exit /b 1
 copy /y ffmpeg.exe dist\RumbleJapanese\ffmpeg.exe >nul
 if not exist dist\RumbleJapanese\model mkdir dist\RumbleJapanese\model
 xcopy /y /s /e /q model dist\RumbleJapanese\model >nul
+.venv\Scripts\python.exe -c "from importlib.metadata import distribution; from pathlib import Path; import shutil; d=distribution('silero-vad'); p=next(x for x in d.files if str(x).endswith('licenses/LICENSE')); shutil.copyfile(d.locate_file(p), Path('dist/RumbleJapanese/SILERO_VAD_LICENSE.txt'))"
+if errorlevel 1 exit /b 1
 echo.
 echo BUILD_OK D:\Codex\rumble2-ja-windows\dist\RumbleJapanese\RumbleJapanese.exe
 endlocal
