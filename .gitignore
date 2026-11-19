@@ -9,3 +9,4 @@ ffmpeg.exe
 testdata/
 *.log
 *.spec
+exe_test_result.json
