@@ -18,21 +18,13 @@ from typing import Callable
 import numpy as np
 from fastapi import WebSocket
 from scipy.signal import resample_poly
+from speech_vad import SileroSpeechSegmenter, SAMPLE_RATE
 from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger("rumble.live")
-FRAME_MS = 20
-SILENCE_MS = 420
-MIN_SEG_SEC = 1.4
-TARGET_SEC = 3.0
-MAX_SEG_SEC = 5.0
 MAX_PENDING_SEGMENTS = 8
 MAX_PACKET_SEC = 1.0
-MAX_BUFFER_SEC = 7.0
 MAX_SESSION_SEC = 3 * 3600
-SILENCE_RMS = 0.007
-SILENT_WINDOW_RMS = 0.003
-MIN_FINAL_SEC = 0.45
 
 
 class LiveError(Exception):
@@ -45,49 +37,6 @@ def resample_pcm(audio: np.ndarray, sample_rate: int) -> np.ndarray:
     divisor = math.gcd(sample_rate, 16000)
     return resample_poly(audio, 16000 // divisor, sample_rate // divisor).astype(np.float32)
 
-
-def silent(audio: np.ndarray) -> bool:
-    if not len(audio):
-        return True
-    return float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) < SILENT_WINDOW_RMS
-
-
-def choose_cut(audio: np.ndarray, sample_rate: int, final: bool = False) -> int:
-    """Choose a near-silence cutoff. 0 means: wait for more microphone audio."""
-    n = len(audio)
-    minimum = int(MIN_SEG_SEC * sample_rate)
-    target = int(TARGET_SEC * sample_rate)
-    maximum = int(MAX_SEG_SEC * sample_rate)
-    if final:
-        return n if n >= int(MIN_FINAL_SEC * sample_rate) else 0
-    if n < minimum:
-        return 0
-    # Silence after speech: emit a shorter completed utterance.
-    quiet_len = int(SILENCE_MS * sample_rate / 1000)
-    if n >= minimum + quiet_len:
-        recent = audio[-quiet_len:]
-        early = audio[:-quiet_len]
-        if silent(recent) and not silent(early):
-            return n
-    if n < target:
-        return 0
-    if n < maximum:
-        # If last ~0.4s is quiet, stop naturally rather than chopping a word.
-        quiet_len = int(SILENCE_MS * sample_rate / 1000)
-        if silent(audio[-quiet_len:]):
-            return n
-        return 0
-    # Hard cap for continuous speech. Prefer the quietest 20ms frame near the end.
-    end = min(n, maximum)
-    frm = max(int(3.8 * sample_rate), end - int(0.9 * sample_rate))
-    step = max(1, int(FRAME_MS * sample_rate / 1000))
-    best = end
-    best_rms = float("inf")
-    for pos in range(frm, end - step + 1, step):
-        rms = float(np.mean(np.square(audio[pos:pos + step], dtype=np.float64)))
-        if rms < best_rms:
-            best_rms, best = rms, pos + step
-    return best
 
 
 @dataclass
@@ -108,10 +57,9 @@ class LiveStream:
         self.language = language
         self.engine = engine
         self.emit = emit
-        self.buffer = np.empty(0, dtype=np.float32)
+        self.segmenter = SileroSpeechSegmenter()
         self.pending: queue.Queue[Segment] = queue.Queue(maxsize=MAX_PENDING_SEGMENTS)
         self.total_samples = 0
-        self.consumed_samples = 0
         self.segments_enqueued = 0
         self.segments_done = 0
         self.stopping = False
@@ -125,13 +73,10 @@ class LiveStream:
         self.worker = threading.Thread(target=self._run, name="rumble-live", daemon=True)
         self.worker.start()
 
-    def _enqueue(self, raw: np.ndarray) -> None:
-        if silent(raw):
-            self.emit({"type": "silence", "seconds": round(len(raw) / self.sample_rate, 2)})
-            return
-        segment = Segment(audio=resample_pcm(raw, self.sample_rate),
-                          number=self.segments_enqueued + 1,
-                          end_seconds=round(self.consumed_samples / self.sample_rate, 2))
+    def _enqueue(self, raw: np.ndarray, end_samples: int) -> None:
+        # The speech detector, not RMS volume, decides whether ASR is needed.
+        segment = Segment(audio=raw, number=self.segments_enqueued + 1,
+                          end_seconds=round(end_samples / SAMPLE_RATE, 2))
         try:
             self.pending.put_nowait(segment)
         except queue.Full:
@@ -156,29 +101,15 @@ class LiveStream:
         self.total_samples += len(audio)
         if self.total_samples > MAX_SESSION_SEC * self.sample_rate:
             raise LiveError("録音は3時間以内にしてください")
-        self.buffer = np.concatenate((self.buffer, audio))
-        if len(self.buffer) > int(MAX_BUFFER_SEC * self.sample_rate):
-            raise LiveError("録音バッファの上限を超えました")
-        while self.buffer.size:
-            cut = choose_cut(self.buffer, self.sample_rate)
-            if not cut:
-                break
-            raw = self.buffer[:cut].copy()
-            self.buffer = self.buffer[cut:]
-            self.consumed_samples += len(raw)
-            self._enqueue(raw)
+        for clip in self.segmenter.feed(resample_pcm(audio, self.sample_rate)):
+            self._enqueue(clip.audio, clip.end_samples)
 
     def stop(self) -> None:
         if self.stopping:
             return
         self.stopping = True
-        if self.buffer.size:
-            cut = choose_cut(self.buffer, self.sample_rate, final=True)
-            if cut:
-                raw = self.buffer[:cut].copy()
-                self.consumed_samples += len(raw)
-                self._enqueue(raw)
-            self.buffer = np.empty(0, dtype=np.float32)
+        for clip in self.segmenter.flush():
+            self._enqueue(clip.audio, clip.end_samples)
         self.emit({"type": "finalizing", "queued": self.pending.qsize()})
 
     def abort(self) -> None:
@@ -269,7 +200,7 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
                     session.abort()
                     break
                 if msg.get("bytes") is not None:
-                    session.append_bytes(msg["bytes"])
+                    await asyncio.to_thread(session.append_bytes, msg["bytes"])
                 elif msg.get("text") is not None:
                     try:
                         data = json.loads(msg["text"])
@@ -311,8 +242,19 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
                 sender_task.cancel()
                 await asyncio.gather(sender_task, return_exceptions=True)
             if active:
-                with jobs_lock:
-                    live_gate["active"] = False
+                # An in-flight GPU inference cannot be interrupted mid-generate.
+                # Retain the exclusivity gate until the worker really exits.
+                def release_gate():
+                    session.finished.wait()
+                    with jobs_lock:
+                        live_gate["active"] = False
+
+                if session.finished.is_set():
+                    with jobs_lock:
+                        live_gate["active"] = False
+                else:
+                    threading.Thread(target=release_gate, daemon=True,
+                                     name="rumble-live-release").start()
             try:
                 await ws.close()
             except Exception:

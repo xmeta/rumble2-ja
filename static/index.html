@@ -69,8 +69,8 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
     <button class="btn primary" type="button" id="liveStart">● ライブ認識を開始</button>
     <button class="btn" type="button" id="liveStop" disabled>■ 終了して確定</button>
   </div>
-  <div id="liveMicStatus" aria-live="polite">マイク音声を数秒ごとに文字起こしします。</div>
-  <div class="muted" id="liveDetails">約3～5秒ごとに音声を解析します。GPUが遅い場合は結果の表示も遅れます。</div>
+  <div id="liveMicStatus" aria-live="polite">Silero VADが発話を検出して自動的に文字起こしします。</div>
+  <div class="muted" id="liveDetails">発話終了から約0.4秒で区間を確定。連続発話は最大約5秒で分割します。</div>
 </div>
 </div>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
@@ -84,7 +84,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 <textarea id="result" placeholder="音声を選択して「文字起こしを開始」を押すと、結果がここに表示されます。" aria-label="文字起こし結果"></textarea>
 <div class="actions"><button id="copy" class="btn" type="button" disabled>テキストをコピー</button><button id="download" class="btn" type="button" disabled>TXTを保存</button><button id="cancel" class="btn quiet" type="button" disabled>処理を中止</button></div>
 <p id="error" role="alert"></p>
-<div class="note">ライブ文字起こしでは音声を短い区間に分けて確定表示します。表示には数秒以上の遅れが生じることがあり、発話の途中で区切られる場合もあります。話者分離・正確なタイムスタンプは非対応です。</div>
+<div class="note">ライブ文字起こしにはローカル実行のSilero VADを使用し、無音中の不要な認識を抑えます。表示には推論分の遅れがあり、長い連続発話は最大約5秒で区切ります。話者分離・正確なタイムスタンプは非対応です。</div>
 </section>
 </div>
 </main>

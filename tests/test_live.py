@@ -1,11 +1,22 @@
-import time
-
+"""Silero VAD and local microphone socket tests without external downloads."""
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+import live
 from app import app, engine, jobs_lock, live_gate
-from live import LiveError, LiveStream, choose_cut, resample_pcm, silent
+from speech_vad import MAX_SEGMENT_SAMPLES, SAMPLE_RATE, WINDOW_SIZE, SileroSpeechSegmenter
+
+
+class FakeVAD:
+    def reset_states(self):
+        self.calls = 0
+
+    def __call__(self, frame, sample_rate):
+        assert sample_rate == 16000 and frame.numel() == 512
+        self.calls += 1
+        # Deterministic confidence; not energy-based segmentation under test.
+        return np.float32(0.95 if np.max(np.abs(frame.numpy())) > 0.02 else 0.06)
 
 
 class FakeEngine:
@@ -18,91 +29,137 @@ class FakeEngine:
     def transcribe(self, audio, language):
         assert language == "ja"
         assert audio.dtype == np.float32
-        assert len(audio) >= 16000
+        assert len(audio) > 1600
         self.calls += 1
         return "今日はいい天気です。"
 
 
-def sample_audio(seconds, sample_rate=16000, amplitude=0.15):
-    t = np.arange(int(sample_rate * seconds), dtype=np.float32) / sample_rate
-    return np.sin(2 * np.pi * 420 * t) * amplitude
+def speech(seconds, rate=SAMPLE_RATE, amplitude=.12):
+    t = np.arange(int(rate * seconds), dtype=np.float32) / rate
+    return np.sin(2*np.pi*350*t)*amplitude
 
 
-def test_vad_cut_after_silence():
-    phrase = sample_audio(2.1)
-    audio = np.concatenate([phrase, np.zeros(16000, dtype=np.float32)])
-    assert choose_cut(phrase, 16000) == 0
-    assert choose_cut(audio, 16000) == len(audio)
-    assert choose_cut(audio, 16000, final=True) == len(audio)
-    assert silent(np.zeros(16000, dtype=np.float32))
+def add_audio(segmenter, audio):
+    clips = []
+    for start in range(0, len(audio), 4096):
+        clips.extend(segmenter.feed(audio[start:start+4096]))
+    clips.extend(segmenter.flush())
+    return clips
 
 
-def test_continuous_speech_bounded():
-    audio = sample_audio(5.2)
-    point = choose_cut(audio, 16000)
-    assert int(4.0 * 16000) <= point <= int(5.0 * 16000)
+def test_silero_suppresses_long_silence_without_unbounded_buffer():
+    vad = SileroSpeechSegmenter(FakeVAD())
+    clips = add_audio(vad, np.zeros(16000*30, dtype=np.float32))
+    assert clips == []
+    assert vad.total_samples == 16000*30
+    assert vad.samples.size < 16000
+    assert vad.model.calls > 0
 
 
-def test_sample_rate_conversion():
-    audio = sample_audio(1.0, 48000)
-    result = resample_pcm(audio, 48000)
-    assert len(result) == 16000
-    assert result.dtype == np.float32
+def test_speech_segment_ends_after_quiet_and_preserves_preroll():
+    vad = SileroSpeechSegmenter(FakeVAD())
+    source = np.concatenate([np.zeros(4800,dtype=np.float32),speech(.6),
+                             np.zeros(16000,dtype=np.float32)])
+    clips = add_audio(vad, source)
+    assert len(clips) == 1
+    assert clips[0].end_samples >= 4800 + 9600
+    assert len(clips[0].audio) > 9600
+    assert np.max(np.abs(clips[0].audio)) > .10
 
 
-def test_invalid_audio_rejected():
-    stream = LiveStream(16000, "ja", FakeEngine(), lambda _: None)
-    with pytest.raises(LiveError):
-        stream.append_bytes(np.array([np.nan], dtype="<f4").tobytes())
-    with pytest.raises(LiveError):
-        stream.append_bytes(b"\x00")
-    with pytest.raises(LiveError):
-        stream.append_bytes(np.zeros(32000, dtype="<f4").tobytes())
+def test_two_utterances_split_on_vad_silence():
+    vad = SileroSpeechSegmenter(FakeVAD())
+    audio = np.concatenate([speech(.8),np.zeros(16000,dtype=np.float32),
+                            speech(.9),np.zeros(16000,dtype=np.float32)])
+    clips=add_audio(vad,audio)
+    assert len(clips)==2
+    assert clips[0].end_samples < clips[1].end_samples
+    assert np.max(np.abs(clips[1].audio)) > .1
 
 
-def test_websocket_stream_transcribes_japanese_without_real_microphone():
-    client = TestClient(app)
-    test_engine = FakeEngine()
-    original_load = engine.load
-    original_transcribe = engine.transcribe
-    engine.load = test_engine.load
-    engine.transcribe = test_engine.transcribe
-    audio = np.concatenate([sample_audio(2.1), np.zeros(16000, dtype=np.float32)])
-    try:
-        with client.websocket_connect("/api/live", headers={"origin": "http://127.0.0.1:18765"}) as ws:
-            ws.send_json({"type": "start", "language": "ja", "sample_rate": 16000})
-            for i in range(0, len(audio), 4096):
-                ws.send_bytes(audio[i:i+4096].astype("<f4").tobytes())
-            ws.send_json({"type": "stop"})
-            messages = []
-            while True:
-                event = ws.receive_json()
-                messages.append(event)
-                if event["type"] in {"finished", "error"}:
-                    break
-        assert messages[-1]["type"] == "finished", messages
-        utterances = [m for m in messages if m["type"] == "segment" and m["text"]]
-        assert len(utterances) == 1, messages
-        assert utterances[0]["text"] == "今日はいい天気です。"
-        assert utterances[0]["audio_end_seconds"] > 2
-        assert test_engine.calls == 1
-        assert not live_gate["active"]
-    finally:
-        engine.load = original_load
-        engine.transcribe = original_transcribe
+def test_short_noise_does_not_trigger_asr():
+    vad = SileroSpeechSegmenter(FakeVAD())
+    audio=np.concatenate([speech(.032),np.zeros(16000,dtype=np.float32)])
+    assert add_audio(vad,audio)==[]
+
+
+def test_continuous_speech_is_bounded_and_no_audio_is_duplicated():
+    vad=SileroSpeechSegmenter(FakeVAD())
+    clips=add_audio(vad,speech(11.7))
+    assert len(clips)==3
+    assert all(len(c.audio)<=MAX_SEGMENT_SAMPLES + WINDOW_SIZE for c in clips)
+    assert sum(map(lambda c:len(c.audio),clips)) >= int(11.5*SAMPLE_RATE)
+    assert [c.end_samples for c in clips] == sorted(c.end_samples for c in clips)
+
+
+def test_pending_audio_tail_and_state_reset():
+    vad=SileroSpeechSegmenter(FakeVAD())
+    clips=add_audio(vad,speech(.8))
+    assert len(clips)==1
+    assert clips[0].end_samples==int(.8*SAMPLE_RATE)
+    empty=SileroSpeechSegmenter(FakeVAD())
+    assert empty.flush()==[]
+
+
+def test_websocket_stream_transcribes_without_physical_microphone(monkeypatch):
+    monkeypatch.setattr(live,"SileroSpeechSegmenter",lambda:SileroSpeechSegmenter(FakeVAD()))
+    client=TestClient(app)
+    fake_engine=FakeEngine()
+    monkeypatch.setattr(engine,"load",fake_engine.load)
+    monkeypatch.setattr(engine,"transcribe",fake_engine.transcribe)
+    data=np.concatenate([np.zeros(4000,dtype=np.float32), speech(.7),
+                         np.zeros(17000,dtype=np.float32)])
+    with client.websocket_connect("/api/live",headers={"origin":"http://127.0.0.1:18765"}) as ws:
+        ws.send_json({"type":"start","language":"ja","sample_rate":16000})
+        for i in range(0,len(data),4096):
+            ws.send_bytes(data[i:i+4096].astype("<f4").tobytes())
+        ws.send_json({"type":"stop"})
+        msgs=[]
+        while True:
+            event=ws.receive_json()
+            msgs.append(event)
+            if event["type"] in {"finished","error"}:
+                break
+    assert msgs[-1]["type"]=="finished",msgs
+    assert [m["text"] for m in msgs if m["type"]=="segment"] == ["今日はいい天気です。"]
+    assert fake_engine.calls==1
+    assert not live_gate["active"]
+
+
+def test_websocket_silent_audio_does_not_call_asr(monkeypatch):
+    monkeypatch.setattr(live,"SileroSpeechSegmenter",lambda:SileroSpeechSegmenter(FakeVAD()))
+    fake_engine=FakeEngine()
+    monkeypatch.setattr(engine,"load",fake_engine.load)
+    monkeypatch.setattr(engine,"transcribe",fake_engine.transcribe)
+    with TestClient(app).websocket_connect("/api/live") as ws:
+        ws.send_json({"type":"start","language":"ja","sample_rate":48000})
+        packet=np.zeros(4096,dtype="<f4").tobytes()
+        for i in range(60): ws.send_bytes(packet)
+        ws.send_json({"type":"stop"})
+        events=[]
+        while True:
+            event=ws.receive_json()
+            events.append(event)
+            if event["type"] in {"finished","error"}:break
+    assert events[-1]["type"]=="finished",events
+    assert fake_engine.calls==0
+    assert not live_gate["active"]
+
+
+def test_invalid_audio_rejected(monkeypatch):
+    monkeypatch.setattr(live,"SileroSpeechSegmenter",lambda:SileroSpeechSegmenter(FakeVAD()))
+    stream=live.LiveStream(16000,"ja",FakeEngine(),lambda _:None)
+    with pytest.raises(live.LiveError):stream.append_bytes(np.array([np.nan],dtype="<f4").tobytes())
+    with pytest.raises(live.LiveError):stream.append_bytes(b"\x00")
+    with pytest.raises(live.LiveError):stream.append_bytes(np.zeros(32000,dtype="<f4").tobytes())
 
 
 def test_file_upload_rejected_while_microphone_active():
-    client = TestClient(app)
-    with jobs_lock:
-        live_gate["active"] = True
+    client=TestClient(app)
+    with jobs_lock:live_gate["active"]=True
     try:
-        response = client.post(
-            "/api/transcribe",
-            data={"language": "ja"},
-            files={"audio": ("x.wav", b"not a real wav", "audio/wav")}
-        )
-        assert response.status_code == 409
+        response=client.post("/api/transcribe",data={"language":"ja"},
+            files={"audio":("x.wav",b"junk","audio/wav")})
+        assert response.status_code==409
     finally:
-        with jobs_lock:
-            live_gate["active"] = False
+        with jobs_lock:live_gate["active"]=False
