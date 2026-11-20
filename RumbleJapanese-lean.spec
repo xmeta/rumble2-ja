@@ -50,7 +50,7 @@ a = Analysis(
     hiddenimports=[
         "pythonnet",
         "uvicorn.protocols.websockets.websockets_impl",
-    ] + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports,
+    ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

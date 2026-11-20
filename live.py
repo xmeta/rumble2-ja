@@ -20,6 +20,7 @@ from scipy.signal import resample_poly
 from speech_vad import SileroSpeechSegmenter, SAMPLE_RATE
 from rolling_asr import RollingRecognizer
 from asr_options import TranscriptionOptions
+from noise_preprocess import LiveNoiseReducer, NoiseReductionError, model_ready
 from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger("rumble.live")
@@ -61,12 +62,28 @@ class LiveStream:
         self.engine = engine
         self.emit = emit
         self.options = options if options is not None else TranscriptionOptions()
+        if self.options.noise_reduction and sample_rate != 48000:
+            raise LiveError("Inworld Voice Isolator使用時は48 kHzのマイク入力が必要です")
+        if self.options.noise_reduction and not model_ready("streaming"):
+            raise LiveError("Inworld Voice Isolatorのライブ向けモデルが見つかりません")
+        self.noise_ready = threading.Event()
+        self.noise_error: str | None = None
+        self.noise_filter: LiveNoiseReducer | None = None
         self.segmenter = SileroSpeechSegmenter()
+        # Inworld can attenuate quiet or short voices below the Silero
+        # threshold. Check the original mic waveform as a bounded rescue
+        # path, but never duplicate a clip already detected after isolation.
+        self.raw_segmenter = SileroSpeechSegmenter() if self.options.noise_reduction else None
+        self.raw_candidates: list[tuple[np.ndarray, int]] = []
+        self.raw_fallback_overflow = False
         self.pending: queue.Queue[Segment] = queue.Queue(maxsize=MAX_PENDING_SEGMENTS)
         self.total_samples = 0
         self.segments_enqueued = 0
         self.segments_done = 0
         self.stopping = False
+        # Stop only closes input. The worker must drain until the VAD and
+        # optional denoiser have finished flushing their last speech clips.
+        self.drain_complete = threading.Event()
         self.cancelled = threading.Event()
         self.finished = threading.Event()
         self.worker: threading.Thread | None = None
@@ -106,32 +123,86 @@ class LiveStream:
         self.total_samples += len(audio)
         if self.total_samples > MAX_SESSION_SEC * self.sample_rate:
             raise LiveError("録音は3時間以内にしてください")
-        for clip in self.segmenter.feed(resample_pcm(audio, self.sample_rate)):
-            self._enqueue(clip.audio, clip.end_samples)
+        if self.options.noise_reduction:
+            if not self.noise_ready.wait(timeout=90):
+                raise LiveError("ノイズ除去モデルの読み込みがタイムアウトしました")
+            if self.noise_error:
+                raise LiveError("ノイズ除去の準備に失敗しました: " + self.noise_error)
+            if not self.noise_filter:
+                raise LiveError("ノイズ除去の初期化が完了していません")
+            # Both VADs operate at 16 kHz. Keep raw candidates ONLY until
+            # denoised VAD has emitted at least one segment.
+            if self.segments_enqueued == 0:
+                for raw_clip in self.raw_segmenter.feed(resample_pcm(audio, self.sample_rate)):
+                    if len(self.raw_candidates) < 12:
+                        self.raw_candidates.append((raw_clip.audio, raw_clip.end_samples))
+                    else:
+                        self.raw_fallback_overflow = True
+            processed = self.noise_filter.push(audio)
+        else:
+            processed = resample_pcm(audio, self.sample_rate)
+        if processed.size:
+            for clip in self.segmenter.feed(processed):
+                self._enqueue(clip.audio, clip.end_samples)
 
     def stop(self) -> None:
         if self.stopping:
             return
         self.stopping = True
+        if self.options.noise_reduction:
+            if not self.noise_ready.wait(timeout=90):
+                raise LiveError("ノイズ除去モデルの読み込みがタイムアウトしました")
+            if self.noise_error:
+                raise LiveError("ノイズ除去の準備に失敗しました: " + self.noise_error)
+            if self.noise_filter is None:
+                raise LiveError("ノイズ除去が初期化されていません")
+            tail = self.noise_filter.flush()
+            if tail.size:
+                for clip in self.segmenter.feed(tail):
+                    self._enqueue(clip.audio, clip.end_samples)
         for clip in self.segmenter.flush():
             self._enqueue(clip.audio, clip.end_samples)
+        if self.options.noise_reduction and self.segments_enqueued == 0:
+            raw_tail = self.raw_segmenter.flush()
+            for clip in raw_tail:
+                if len(self.raw_candidates) < 12:
+                    self.raw_candidates.append((clip.audio, clip.end_samples))
+                else:
+                    self.raw_fallback_overflow = True
+            if self.raw_fallback_overflow:
+                raise LiveError("ノイズ除去で発話が検出されず元音声の退避上限を超えました。OFFで再試行してください")
+            if self.raw_candidates:
+                self.emit({"type": "notice", "message":
+                           "ノイズ除去後に発話が検出されなかったため元音声から認識しました"})
+                for raw_audio, end_samples in self.raw_candidates:
+                    self._enqueue(raw_audio, end_samples)
+        self.raw_candidates.clear()
         self.emit({"type": "finalizing", "queued": self.pending.qsize()})
+        self.drain_complete.set()
 
     def abort(self) -> None:
         self.cancelled.set()
         self.stopping = True
+        self.drain_complete.set()
 
     def _run(self) -> None:
         try:
             self.emit({"type": "loading", "message": "モデルを準備しています"})
             self.engine.load()
+            if self.options.noise_reduction:
+                self.emit({"type": "loading", "message": "Inworld Voice Isolatorを準備しています"})
+                self.noise_filter = LiveNoiseReducer()
+                self.noise_ready.set()
+                self.emit({"type": "notice", "message": "ノイズ除去ON：48kHz入力を処理しています"})
             self.emit({"type": "ready", "message": "録音・認識中"})
             rolling = RollingRecognizer(self.engine, self.language, self.emit, self.options)
             while not self.cancelled.is_set():
                 try:
                     segment = self.pending.get(timeout=0.08)
                 except queue.Empty:
-                    if self.stopping:
+                    # A slow Inworld.flush() or Silero.flush() may enqueue
+                    # additional speech *after* stop() was called.
+                    if self.drain_complete.is_set():
                         break
                     continue
                 if self.cancelled.is_set():
@@ -146,11 +217,14 @@ class LiveStream:
                            "committed_windows": rolling.committed})
         except Exception as exc:
             logger.exception("Real-time microphone transcription failed")
+            if self.options.noise_reduction and not self.noise_ready.is_set():
+                self.noise_error = str(exc)[:240]
             message = str(exc)
             if "out of memory" in message.lower():
                 message += "。GPUメモリが不足しています。他のGPUアプリを終了してください。"
             self.emit({"type": "error", "message": message[:600]})
         finally:
+            self.noise_ready.set()
             self.finished.set()
 
 

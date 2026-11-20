@@ -133,9 +133,54 @@ def main():
             raise RuntimeError("EXE missing beam-search verification pass: " + str(revisions))
         print("EXE_ROLLING_RECOGNITION_OK",
               len(drafts), "partials", len(final), "commits",flush=True)
+        noise_tested = False
+        if "--check-isolator" in sys.argv[2:]:
+            # Confirm real model weights are available offline in the bundle.
+            for required in ("denoiser.safetensors", "denoiser_realtime.safetensors"):
+                if not (EXE.parent / "voice_models" / required).is_file():
+                    raise RuntimeError("Inworld weight not bundled: " + required)
+            with WAV.open("rb") as file:
+                r = requests.post(base + "/api/transcribe",
+                    data={"language":"ja","noise_reduction":"true","filler":"true"},
+                    files={"audio":("short-ja.wav",file,"audio/wav")},timeout=20)
+            r.raise_for_status()
+            noise_job = r.json()["job_id"]
+            for _ in range(240):
+                result_n = requests.get(base + "/api/jobs/" + noise_job,timeout=6).json()
+                if result_n["state"] in ("done","error","cancelled"):
+                    break
+                time.sleep(1)
+            if result_n["state"] != "done" or not result_n["text"].strip():
+                raise RuntimeError("EXE Inworld offline failure: " + str(result_n))
+            print("EXE_INWORLD_FILE_OK",repr(result_n["text"]),flush=True)
+            from scipy.signal import resample_poly
+            pcm48 = resample_poly(pcm,3,1).astype(np.float32)
+            with connect(f"ws://127.0.0.1:{port}/api/live",
+                         origin=f"http://127.0.0.1:{port}",open_timeout=20) as ws:
+                ws.send(json.dumps({"type":"start","language":"ja","sample_rate":48000,
+                                    "noise_reduction":True,"final_pass":False}))
+                for pos in range(0,len(pcm48),4096):
+                    ws.send(pcm48[pos:pos+4096].astype("<f4").tobytes())
+                ws.send(json.dumps({"type":"stop"}))
+                noise_events=[]
+                while True:
+                    item=json.loads(ws.recv(timeout=150))
+                    noise_events.append(item)
+                    if item["type"] in {"finished","error"}:
+                        break
+            if noise_events[-1]["type"] != "finished":
+                raise RuntimeError("EXE Inworld live failure: "+str(noise_events))
+            noise_commits=[e.get("text","") for e in noise_events if e["type"]=="commit"]
+            if not noise_commits or not "".join(noise_commits).strip():
+                raise RuntimeError("EXE Inworld no final recognition: "+str(noise_events))
+            if not any(e.get("type")=="notice" and "ノイズ除去ON" in e.get("message","")
+                       for e in noise_events):
+                raise RuntimeError("EXE Inworld stream did not enable isolator: "+str(noise_events))
+            print("EXE_INWORLD_LIVE_OK",repr(" ".join(noise_commits)),flush=True)
+            noise_tested = True
         print("EXE_ELAPSED", round(time.monotonic()-start, 2), flush=True)
         return {"passed": True, "tested_exe": str(EXE.resolve()), "text": text, "live_passed": True, "live_text": live_text,
-                "rolling_passed": True, "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
+                "rolling_passed": True, "noise_tested": noise_tested, "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
     finally:
         p.terminate()
         try:

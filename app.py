@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from asr_options import TranscriptionOptions
+from noise_preprocess import INFERENCE_LOCK, model_ready, reduce_file_chunk
 
 ROOT = Path(__file__).resolve().parent
 MODEL_ID = "Reson8/Rumble-2-Flash"
@@ -136,10 +137,11 @@ class ModelEngine:
         with torch.inference_mode():
             # The optional final pass uses a distinct decoder search,
             # not an identical deterministic re-run of the same waveform.
-            output = self.model.generate(
-                **inputs, max_new_tokens=512, do_sample=False,
-                num_beams=2 if verify else 1,
-            )
+            with INFERENCE_LOCK:
+                output = self.model.generate(
+                    **inputs, max_new_tokens=512, do_sample=False,
+                    num_beams=2 if verify else 1,
+                )
         generated = output[:, inputs["input_ids"].shape[-1]:]
         result = self.processor.decode(generated, return_format="transcription_only")
         return str(result[0]).strip() if result else ""
@@ -148,11 +150,12 @@ class ModelEngine:
 engine = ModelEngine()
 
 
-def convert_to_wav(source: Path, destination: Path) -> tuple[int, float]:
+def convert_to_wav(source: Path, destination: Path,
+                   sample_rate: int = 16000) -> tuple[int, float]:
     """Decode with ffmpeg into a standardized WAV; no shell invocation."""
     cmd = [
         os.environ.get("RUMBLE_FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-        "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
+        "-i", str(source), "-vn", "-ac", "1", "-ar", str(sample_rate),
         "-c:a", "pcm_s16le", str(destination),
     ]
     try:
@@ -196,7 +199,10 @@ def run_job(job: Job) -> None:
             raise Cancelled()
         job.state, job.message, job.progress = "running", "音声形式を変換しています", 2
         wav = job.directory / "audio-16k.wav"
-        _, job.duration = convert_to_wav(job.source, wav)
+        rate = 48000 if job.options.noise_reduction else 16000
+        if job.options.noise_reduction and not model_ready("offline"):
+            raise ValueError("Inworld Voice Isolatorの録音向けモデルが見つかりません")
+        _, job.duration = convert_to_wav(job.source, wav, sample_rate=rate)
         job.source.unlink(missing_ok=True)
         with wave.open(str(wav), "rb") as stream:
             job.chunks_total = len(split_ranges(stream.getnframes(), stream.getframerate()))
@@ -206,6 +212,12 @@ def run_job(job: Job) -> None:
             if job.cancelled.is_set():
                 raise Cancelled()
             job.message = f"文字起こし中：{i+1}/{job.chunks_total} 区間"
+            if job.options.noise_reduction:
+                job.message = f"ノイズ除去中：{i+1}/{job.chunks_total} 区間"
+                audio = reduce_file_chunk(audio)
+                if job.cancelled.is_set():
+                    raise Cancelled()
+                job.message = f"文字起こし中：{i+1}/{job.chunks_total} 区間"
             phrase = engine.transcribe(audio, job.language, job.options)
             if phrase:
                 job.text += ("\n" if job.text else "") + phrase
@@ -254,20 +266,24 @@ def manifest():
 @app.get("/api/health")
 def health():
     return {"ok": True, "model": MODEL_ID, "device": engine.device,
-            "model_loaded": engine.model is not None, "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
+            "model_loaded": engine.model is not None,
+            "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
+            "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
 
 
 @app.post("/api/transcribe", status_code=202)
 async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
                  filler: bool = Form(False), verbatim: bool = Form(True),
                  digits: bool = Form(True), vocabulary: str = Form(""),
-                 final_pass: bool = Form(True)):
+                 final_pass: bool = Form(True),
+                 noise_reduction: bool = Form(False)):
     if language not in LANGUAGES:
         raise HTTPException(400, "言語設定が不正です")
     try:
         options = TranscriptionOptions.parse(
             filler=filler, verbatim=verbatim, digits=digits,
             vocabulary=vocabulary, final_pass=final_pass,
+            noise_reduction=noise_reduction,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

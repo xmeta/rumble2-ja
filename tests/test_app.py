@@ -47,3 +47,45 @@ def test_http_local_ui_and_validation():
     assert client.post("/api/transcribe",data={"language":"invalid"},files={"audio":("file.wav",b"hey","audio/wav")}).status_code == 400
     assert client.post("/api/transcribe",data={"language":"ja"},files={"audio":("file.exe",b"hey","application/octet-stream")}).status_code == 400
     assert client.post("/api/transcribe",data={"language":"ja"},files={"audio":("file.wav",b"","audio/wav")}).status_code == 400
+
+
+def test_file_noise_toggle_uses_48k_then_16k(monkeypatch, tmp_path):
+    import app as server
+    from asr_options import TranscriptionOptions
+
+    source=tmp_path/"sample.wav"
+    source.write_bytes(b"fake")
+    directory=tmp_path/"job"
+    directory.mkdir()
+    calls=[]
+    def convert(source, dest, sample_rate=16000):
+        assert sample_rate==48000
+        calls.append("convert_48k")
+        with wave.open(str(dest),"wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(48000)
+            writer.writeframes(np.zeros(48000,dtype="<i2").tobytes())
+        return 48000,1.0
+    monkeypatch.setattr(server,"convert_to_wav",convert)
+    monkeypatch.setattr(server,"model_ready",lambda mode: True)
+    def filter_chunk(audio):
+        assert len(audio)==48000
+        calls.append("isolator")
+        return np.zeros(16000,dtype=np.float32)
+    monkeypatch.setattr(server,"reduce_file_chunk",filter_chunk)
+    monkeypatch.setattr(server.engine,"load",lambda: None)
+    def transcribe(audio,language,options=None,*,verify=False):
+        assert len(audio)==16000
+        assert options.noise_reduction
+        calls.append("asr")
+        return "こんにちは。"
+    monkeypatch.setattr(server.engine,"transcribe",transcribe)
+    job=server.Job(
+        id="noise-test",name="sample.wav",source=source,directory=directory,
+        language="ja",options=TranscriptionOptions(noise_reduction=True),
+    )
+    server.run_job(job)
+    assert job.state=="done",job.error
+    assert job.text=="こんにちは。"
+    assert calls==["convert_48k","isolator","asr"]

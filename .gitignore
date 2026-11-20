@@ -17,3 +17,6 @@ dist_rolling/
 build_quality/
 dist_quality/
 exe_test_result.json
+voice_models/
+build_isolator/
+dist_isolator/

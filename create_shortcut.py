@@ -1,6 +1,6 @@
 """Set the Windows desktop shortcut to either verified native EXE variant.
 
-Defaults to the quality-enhanced bundle. Restore the full bundle with --variant full.
+Defaults to the optional Voice Isolator bundle. Restore the full bundle with --variant full.
 No deletions or directory replacement; suitable for locked Windows folders.
 """
 from __future__ import annotations
@@ -13,10 +13,10 @@ import win32com.client
 
 ROOT = Path(r"D:\Codex\rumble2-ja-windows")
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--variant", choices=("quality", "rolling", "optimized", "full"), default="quality")
+parser.add_argument("--variant", choices=("isolator", "quality", "rolling", "optimized", "full"), default="isolator")
 args = parser.parse_args()
 
-folder = {"quality":"dist_quality", "rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
+folder = {"isolator":"dist_isolator", "quality":"dist_quality", "rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
 home = ROOT / folder / "RumbleJapanese"
 exe = home / "RumbleJapanese.exe"
 if not exe.is_file():

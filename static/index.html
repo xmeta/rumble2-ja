@@ -84,6 +84,15 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 </div>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
 <p class="muted">通常は「日本語」を選ぶと誤認識を抑えやすくなります。</p>
+<div class="asr-settings" id="noiseReductionPanel">
+  <label class="option" for="asrNoiseReduction"><input id="asrNoiseReduction" type="checkbox">
+    <strong>Inworld Voice Isolatorでノイズ除去</strong>（初期OFF）
+  </label>
+  <div class="asr-help" id="noiseReductionInfo" role="status">
+    ONの場合、音声を48kHzで分離してからRumbleへ渡します。録音・ライブ両方に適用され、
+    VRAMが10GB以下のGPUではノイズ除去をCPUで行うため、処理時間が長くなります。複数人の会話では一部の声が消える場合があります。
+  </div>
+</div>
 <details class="asr-settings" id="asrAdvanced">
   <summary>認識精度の設定（会話・専門用語）</summary>
   <label class="option"><input id="asrFiller" type="checkbox" checked>「えっと」などのフィラーを残す</label>
@@ -118,7 +127,7 @@ const $=id=>document.getElementById(id);
 let selectedFile=null, recorder=null, micStream=null, parts=[], recordingStart=0, clock=null, jobId=null, polling=null, previewUrl=null, busy=false;
 function error(msg){$('error').textContent=msg||'';}
 function status(msg, pct){$('statusText').textContent=msg;$('progressValue').textContent=pct+'%';$('bar').style.width=pct+'%';}
-function setBusy(v){busy=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;$('language').disabled=v;}
+function setBusy(v){busy=v;$('asrNoiseReduction').disabled=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;$('language').disabled=v;}
 function chooseFile(file){if(!file)return;selectedFile=file;$('fileName').textContent=file.name;$('start').disabled=busy;$('duration').textContent='';error('');}
 function tab(which){const mic=which==='mic';$('filePane').hidden=mic;$('micPane').hidden=!mic;$('tabFile').classList.toggle('active',!mic);$('tabMic').classList.toggle('active',mic);$('tabFile').setAttribute('aria-selected',String(!mic));$('tabMic').setAttribute('aria-selected',String(mic));}
 $('tabFile').onclick=()=>tab('file');$('tabMic').onclick=()=>tab('mic');
@@ -183,6 +192,7 @@ $('start').onclick=async()=>{
     data.append('digits',String($('asrDigits').checked));
     data.append('final_pass',String($('asrFinalPass').checked));
     data.append('vocabulary',$('asrVocabulary').value);
+    data.append('noise_reduction',String($('asrNoiseReduction').checked));
     const response=await request('/api/transcribe',{method:'POST',body:data});
     jobId=response.job_id;await poll();if(jobId)polling=setInterval(poll,900);
   }catch(e){error(e.message);setBusy(false);status('エラー',0);}
@@ -195,7 +205,12 @@ $('download').onclick=()=>{
  link.href=url;link.download=(selectedFile?.name||'recording').replace(/\.[^.]+$/,'')+'.txt';
  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
-fetch('/api/health').then(r=>r.json()).then(d=>{$('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';}).catch(()=>$('device').textContent='ローカルサーバーに接続できません');
+fetch('/api/health').then(r=>r.json()).then(d=>{
+  $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
+  if(!d.noise_reduction_available){
+    $('noiseReductionInfo').textContent='Inworldのモデルファイルが未配置です。ONを選択して開始するとエラーになります。設定方法はREADMEを確認してください。';
+  }
+}).catch(()=>$('device').textContent='ローカルサーバーに接続できません');
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/static/sw.js').catch(()=>{});
 </script>
 <script src="/static/live.js"></script>

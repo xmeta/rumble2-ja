@@ -17,13 +17,15 @@ class TranscriptionOptions:
     digits: bool = True
     vocabulary: str = ""
     final_pass: bool = True
+    noise_reduction: bool = False
 
     @classmethod
     def parse(cls, *, filler: bool = False, verbatim: bool = True,
               digits: bool = True, vocabulary: str = "",
-              final_pass: bool = True) -> "TranscriptionOptions":
+              final_pass: bool = True,
+              noise_reduction: bool = False) -> "TranscriptionOptions":
         if any(type(option) is not bool for option in
-               (filler, verbatim, digits, final_pass)):
+               (filler, verbatim, digits, final_pass, noise_reduction)):
             raise ValueError("認識オプションが不正です")
         if not isinstance(vocabulary, str):
             raise ValueError("専門用語リストが文字列ではありません")
@@ -33,13 +35,15 @@ class TranscriptionOptions:
         if any(ord(char) < 32 or char in "<>" for char in vocabulary):
             raise ValueError("専門用語に制御文字やタグは使用できません")
         return cls(filler=filler, verbatim=verbatim, digits=digits,
-                   vocabulary=vocabulary, final_pass=final_pass)
+                   vocabulary=vocabulary, final_pass=final_pass,
+                   noise_reduction=noise_reduction)
 
     @classmethod
     def from_ws(cls, request: dict) -> "TranscriptionOptions":
         return cls.parse(**{field: request.get(field, getattr(cls, field))
                             for field in ("filler", "verbatim", "digits",
-                                          "vocabulary", "final_pass")})
+                                          "vocabulary", "final_pass",
+                                          "noise_reduction")})
 
     def request_kwargs(self) -> dict:
         options = {

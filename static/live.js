@@ -32,6 +32,7 @@
     const active = state !== 'idle';
     liveStart.disabled = active || busy;
     liveStop.disabled = !['capturing','starting'].includes(state);
+    $('asrNoiseReduction').disabled = active || busy;
     $('start').hidden = mode === 'live';
     $('start').disabled = busy || !selectedFile;
     $('copy').disabled = !$('result').value;
@@ -245,11 +246,15 @@
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('この環境はマイク入力に対応していません。');
       if (!window.AudioWorkletNode || !window.WebSocket) throw new Error('AudioWorklet / WebSocket が利用できません。');
+      const isolate = $('asrNoiseReduction').checked;
       media = await navigator.mediaDevices.getUserMedia({
-        audio: {channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true}
+        audio: {channelCount:1, echoCancellation:true,
+                noiseSuppression:!isolate, autoGainControl:!isolate}
       });
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      audioContext = new AudioContextClass({sampleRate:16000});
+      audioContext = new AudioContextClass({sampleRate:isolate ? 48000 : 16000});
+      if (isolate && audioContext.sampleRate !== 48000)
+        throw new Error('Voice Isolatorには48kHzのマイク入力が必要です');
       if (!audioContext.audioWorklet) throw new Error('音声処理機能が無効です。');
       await audioContext.audioWorklet.addModule('/static/mic-worklet.js');
       worklet = new AudioWorkletNode(audioContext, 'rumble-mic-pcm', {
@@ -277,7 +282,8 @@
             sample_rate:audioContext.sampleRate,
             filler:$('asrFiller').checked, verbatim:$('asrVerbatim').checked,
             digits:$('asrDigits').checked, final_pass:$('asrFinalPass').checked,
-            vocabulary:$('asrVocabulary').value
+            vocabulary:$('asrVocabulary').value,
+            noise_reduction:isolate
           }));
           audioSource.connect(worklet);
           // The silent output keeps the worklet processing without feedback.
@@ -286,7 +292,7 @@
           if (audioContext.state !== 'running') throw new Error('マイク音声の処理を開始できません。');
           state = 'capturing';
           startedAt = Date.now();
-          setLiveStatus('マイク録音中・認識結果を待っています');
+          setLiveStatus(isolate ? 'マイク録音中・ノイズ除去を準備しています' : 'マイク録音中・認識結果を待っています');
           liveStop.disabled = false;
           liveTimer = setInterval(() => {
             if (state === 'capturing') {

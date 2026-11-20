@@ -22,5 +22,17 @@ xcopy /y /s /e /q model "%RUMBLE_BUNDLE%\model" >nul
 if errorlevel 1 exit /b 1
 .venv\Scripts\python.exe -c "from importlib.metadata import distribution; from pathlib import Path; import shutil; d=distribution('silero-vad'); p=next(x for x in d.files if str(x).endswith('licenses/LICENSE')); shutil.copyfile(d.locate_file(p), Path(__import__('os').environ['RUMBLE_BUNDLE']) / 'SILERO_VAD_LICENSE.txt')"
 if errorlevel 1 exit /b 1
+rem Optional Inworld Voice Isolator, pinned locally for fully offline operation.
+if /I "%RUMBLE_BUNDLE_ISOLATOR%"=="1" (
+    if not exist voice_models\denoiser.safetensors exit /b 1
+    if not exist voice_models\denoiser_realtime.safetensors exit /b 1
+    if not exist "%RUMBLE_BUNDLE%\voice_models" mkdir "%RUMBLE_BUNDLE%\voice_models"
+    copy /y voice_models\denoiser.safetensors "%RUMBLE_BUNDLE%\voice_models\denoiser.safetensors" >nul
+    if errorlevel 1 exit /b 1
+    copy /y voice_models\denoiser_realtime.safetensors "%RUMBLE_BUNDLE%\voice_models\denoiser_realtime.safetensors" >nul
+    if errorlevel 1 exit /b 1
+    .venv\Scripts\python.exe -c "import shutil; from importlib.metadata import distribution; from pathlib import Path; d=distribution('inworld-voice-isolation'); root=Path(__import__('os').environ['RUMBLE_BUNDLE']); shutil.copyfile(d.locate_file('inworld_voice_isolation-1.0.0.dist-info/licenses/LICENSE'),root/'INWORLD_VOICE_ISOLATOR_LICENSE.txt'); shutil.copyfile(d.locate_file('inworld_voice_isolation-1.0.0.dist-info/licenses/NOTICE'),root/'INWORLD_VOICE_ISOLATOR_NOTICE.txt')"
+    if errorlevel 1 exit /b 1
+)
 echo BUILD_OK %RUMBLE_BUNDLE%\RumbleJapanese.exe
 endlocal

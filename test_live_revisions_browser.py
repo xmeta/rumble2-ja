@@ -41,6 +41,9 @@ with sync_playwright() as playwright:
     response = page.goto(URL,wait_until="networkidle",timeout=25000)
     assert response.status == 200
     page.locator("#tabLive").click()
+    assert not page.locator("#asrNoiseReduction").is_checked()
+    page.locator("#asrNoiseReduction").check()
+    assert page.locator("#asrNoiseReduction").is_checked()
     page.locator("#asrAdvanced summary").click()
     page.locator("#asrVocabulary").fill("Silero VAD, D-BASE")
     page.locator("#asrDigits").uncheck()
@@ -52,6 +55,8 @@ with sync_playwright() as playwright:
     assert start_options["filler"] is True
     assert start_options["digits"] is False
     assert start_options["final_pass"] is True
+    assert start_options["noise_reduction"] is True
+    assert start_options["sample_rate"] == 48000
 
     emit = lambda event: page.evaluate("(event) => window.__emitTranscript(event)", event)
     emit({"type":"partial","text":"今日は朝。","revision":1,"revised":False,

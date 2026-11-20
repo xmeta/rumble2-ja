@@ -218,3 +218,109 @@ def test_forced_vad_split_short_final_tail_is_preserved():
     assert len(clips) == 2
     assert clips[1].end_samples == round(5.08 * 16000)
     assert sum(len(c.audio) for c in clips) == round(5.08 * 16000)
+
+
+def test_live_noise_toggle_preprocesses_48k_before_vad(monkeypatch):
+    from scipy.signal import resample_poly
+    monkeypatch.setattr(live, "SileroSpeechSegmenter",
+                        lambda: SileroSpeechSegmenter(FakeVAD()))
+    monkeypatch.setattr(live, "model_ready", lambda mode: True)
+    events=[]
+    class FakeReducer:
+        def __init__(self):
+            self.packets=[]
+            self.flushed=False
+            events.append("init")
+        def push(self, audio):
+            self.packets.append(len(audio))
+            events.append("push")
+            return resample_poly(audio, 1, 3).astype(np.float32)
+        def flush(self):
+            self.flushed=True
+            events.append("flush")
+            return np.empty(0,dtype=np.float32)
+    monkeypatch.setattr(live,"LiveNoiseReducer",FakeReducer)
+    monkeypatch.setattr(engine,"load",lambda: None)
+    received=[]
+    def transcribe(audio, language, options=None, *, verify=False):
+        received.append((len(audio), options.noise_reduction, verify))
+        return "こんにちは。"
+    monkeypatch.setattr(engine,"transcribe",transcribe)
+
+    audio=np.concatenate([
+        speech(.8,rate=48000),np.zeros(48000,dtype=np.float32),
+    ])
+    with TestClient(app).websocket_connect("/api/live") as ws:
+        ws.send_json({
+            "type":"start","language":"ja","sample_rate":48000,
+            "noise_reduction":True, "final_pass":False,
+        })
+        for i in range(0,len(audio),4096):
+            ws.send_bytes(audio[i:i+4096].astype("<f4").tobytes())
+        ws.send_json({"type":"stop"})
+        messages=[]
+        while True:
+            event=ws.receive_json()
+            messages.append(event)
+            if event["type"] in {"finished","error"}:
+                break
+    assert messages[-1]["type"]=="finished",messages
+    assert events[0]=="init"
+    assert "push" in events and "flush" in events
+    assert received and all(x[1] is True for x in received)
+    assert [m["text"] for m in messages if m["type"]=="commit"]==["こんにちは。"]
+
+
+def test_noise_switch_rejects_wrong_capture_rate_without_gpu(monkeypatch):
+    monkeypatch.setattr(live, "model_ready", lambda mode: True)
+    with TestClient(app).websocket_connect("/api/live") as ws:
+        ws.send_json({"type":"start","language":"ja","sample_rate":16000,
+                      "noise_reduction":True})
+        message=ws.receive_json()
+    assert message["type"]=="error"
+    assert "48 kHz" in message["message"]
+
+def test_live_noise_falls_back_to_raw_when_cleaned_vad_misses_voice(monkeypatch):
+    """Never produce an empty transcript when raw VAD sees real voice."""
+    monkeypatch.setattr(live, "SileroSpeechSegmenter",
+                        lambda: SileroSpeechSegmenter(FakeVAD()))
+    monkeypatch.setattr(live, "model_ready", lambda _: True)
+
+    from scipy.signal import resample_poly
+
+    class SuppressingReducer:
+        def push(self, audio):
+            return np.zeros_like(resample_poly(audio, 1, 3), dtype=np.float32)
+        def flush(self):
+            # Regression: the worker must not finish while flush is running.
+            import time
+            time.sleep(.25)
+            return np.empty(0, dtype=np.float32)
+
+    monkeypatch.setattr(live, "LiveNoiseReducer", SuppressingReducer)
+    monkeypatch.setattr(engine, "load", lambda: None)
+    seen = []
+    def transcribe(audio, language, options=None, *, verify=False):
+        seen.append(audio.copy())
+        return "今日はいい天気です。"
+    monkeypatch.setattr(engine, "transcribe", transcribe)
+
+    audio = np.concatenate((speech(.8, rate=48000),
+                            np.zeros(48000, dtype=np.float32)))
+    with TestClient(app).websocket_connect("/api/live") as ws:
+        ws.send_json({"type": "start", "language": "ja",
+                      "sample_rate": 48000, "noise_reduction": True,
+                      "final_pass": False})
+        for i in range(0, len(audio), 4096):
+            ws.send_bytes(audio[i:i+4096].astype("<f4").tobytes())
+        ws.send_json({"type": "stop"})
+        events = []
+        while True:
+            message = ws.receive_json()
+            events.append(message)
+            if message["type"] in ("finished", "error"):
+                break
+    assert events[-1]["type"] == "finished", events
+    assert any("元音声" in e.get("message", "") for e in events)
+    assert [e["text"] for e in events if e["type"] == "commit"] == ["今日はいい天気です。"]
+    assert seen and np.max(np.abs(seen[0])) > .05

@@ -154,3 +154,57 @@ GPUメモリ不足が発生した場合は明示的に警告して前の結果�
 以前の軽量版へ戻す場合は --variant optimized を指定します。
 アプリの展開後サイズはCUDA関連DLLを含むため約5.4GBです。
 精度・処理時間が本当に改善するかは、日本語の正解付き会話音声でCERと遅延を比較してください。
+
+## Inworld Voice Isolatorのノイズ除去（任意）
+
+アプリの「Inworld Voice Isolatorでノイズ除去」をONにすると、Rumbleに渡す前に
+48kHzの音声分離モデルで背景雑音を抑えます。**初期設定はOFF**です。
+音声ファイル・録音して変換・ライブ認識で同じチェックボックスを使用します。
+ON/OFFは認識開始前に切り替え、セッション中は変更できません。
+
+OFFでは旧来の16kHzの認識経路を保ち、Inworldモデルを読み込みません。
+ONでは録音ファイルを48kHzモノラルにデコードして録音向けチェックポイントを使い、
+ライブ認識ではブラウザの48kHzマイク入力をストリーミング向けチェックポイントに通します。
+それぞれの出力は16kHzに変換してSilero VADやRumbleに渡します。
+元のアップロードファイルを上書きせず、使用後の一時処理ファイルは削除します。
+
+ノイズ除去ONは追加のCPU/GPUメモリと処理時間を消費します。
+RTX 2070 SUPERの8GB VRAMではInworldもCUDA上へ置くとWindows WDDM環境で
+推論が長時間停滞したため、VRAMが10GiB以下の場合はInworldをCPUへ自動配置し、
+RumbleをGPUで動かします。CPUのノイズ除去はライブ用途でも遅延する可能性があります。
+VRAMが十分ある環境ではInworldもGPUを利用し、RumbleとのGPU推論はロックで
+直列化して同時CUDA推論を避けます。
+必要に応じて環境変数 RUMBLE_ISOLATOR_DEVICE=cpu または cuda で明示できます。
+モデルが見つからない場合、入力レートが異なる場合、推論が失敗した場合は
+**OFFとして処理したように見せかけず、エラーで中止**します。
+会議の同時発話では静かな話者が除去される可能性があり、適用効果は録音条件次第です。
+必ずノイズ除去あり・なしの日本語CERやフィラー欠落率を比較してください。
+
+Windowsネイティブの dist_isolator ビルドには録音用・ライブ用の2つのチェックポイントを
+同梱するため、実行時にネットワークを利用しません。モデルは固定のSHA-256で検証します。
+ソース環境から再ビルドするには以下を使用します。
+
+    cd /d D:\Codex\rumble2-ja-windows
+    .venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
+    .venv\Scripts\python.exe fetch_voice_models.py
+    set RUMBLE_DIST_DIR=dist_isolator
+    set RUMBLE_BUILD_DIR=build_isolator
+    set RUMBLE_BUNDLE_ISOLATOR=1
+    build_lean.cmd
+    .venv\Scripts\python.exe test_exe.py dist_isolator\RumbleJapanese\RumbleJapanese.exe --check-isolator
+    .venv\Scripts\python.exe create_shortcut.py --variant isolator
+
+不具合があるときは以下で直前のノイズ除去なし品質改善版へ戻せます。
+
+    .venv\Scripts\python.exe create_shortcut.py --variant quality
+
+Inworld Voice Isolator 1.0.0はApache-2.0。配布フォルダー内にLICENSE/NOTICEを収録しています。
+開発元：https://huggingface.co/inworld/voice-isolator
+
+### ライブ音声の終了処理と救済
+
+Voice Isolatorの出力でSilero VADが発話を検出しなかった場合、原音声側で
+検出した発話区間を使って認識する救済を行います（最初から最後まで
+ノイズ除去後に検出区間が0だったケースのみ）。原音声で検出できなかった
+発話まで復元できるわけではありません。確定処理は、InworldとSilero
+両方のflushが完了し、すべての区間を推論キューへ投入してから終了します。
