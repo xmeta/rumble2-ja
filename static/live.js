@@ -17,8 +17,10 @@
   let worklet = null;
   let startedAt = 0;
   let liveTimer = null;
-  let transcriptParts = [];
+  let committedParts = [];
+  let provisionalText = '';
   let segments = 0;
+  let revisions = 0;
   let stopAsked = false;
   let finishingUi = false;
   const MAX_SOCKET_BUFFER = 8 * 1024 * 1024;
@@ -48,6 +50,7 @@
     $('micPane').hidden = next !== 'mic';
     liveTab.classList.toggle('active', next === 'live');
     liveTab.setAttribute('aria-selected', String(next === 'live'));
+    $('liveTranscriptState').hidden = next !== 'live';
     if (next === 'live') {
       $('tabFile').classList.remove('active');
       $('tabFile').setAttribute('aria-selected','false');
@@ -59,24 +62,43 @@
   };
   liveTab.onclick = () => tab('live');
 
-  function renderSegment(info) {
+  function renderTranscript() {
+    // Only the current rolling window is mutable. Older committed windows
+    // are appended exactly once and never re-used in subsequent inference.
+    const combined = [...committedParts, provisionalText].filter(Boolean).join('\n');
+    const result = $('result');
+    const nearBottom = result.scrollHeight - result.scrollTop - result.clientHeight < 65;
+    result.value = combined;
+    if (nearBottom) result.scrollTop = result.scrollHeight;
+    $('liveCommittedLabel').textContent = '確定済み ' + committedParts.length + ' 区間';
+    $('liveDraftLabel').textContent = provisionalText ? '暫定・後続音声で修正されます' : '暫定結果なし';
+    $('liveDraftPreview').textContent = provisionalText || '次の発話を待っています';
+    $('copy').disabled = !combined;
+    $('download').disabled = !combined;
+  }
+
+  function renderPartial(info) {
     segments += 1;
-    if (info.text) {
-      transcriptParts.push(info.text);
-      $('result').value = transcriptParts.join('\n');
-      $('result').scrollTop = $('result').scrollHeight;
-    }
+    revisions += info.revised ? 1 : 0;
+    provisionalText = info.text || '';
+    renderTranscript();
     $('duration').textContent = (info.audio_end_seconds ?? 0).toFixed(1) + ' 秒';
-    details.textContent = '確定済み ' + segments + ' 区間 / ' +
-      '直近の認識時間 ' + (info.processing_ms / 1000).toFixed(1) + ' 秒 / ' +
+    details.textContent = '認識済み ' + segments + ' 区間 / ' +
+      '再認識 ' + revisions + ' 回 / ' +
+      '直近 ' + (info.processing_ms / 1000).toFixed(1) + ' 秒 / ' +
       '推論待ち ' + info.remaining + ' 区間';
-    $('copy').disabled = !$('result').value;
-    $('download').disabled = !$('result').value;
     if (state === 'capturing') {
-      status('マイク音声を逐次文字起こし中', 0);
+      status(info.revised ? '前の発話を含めて暫定結果を修正しました' :
+        '暫定結果を表示中（後から修正されます）', 0);
       $('progressValue').textContent = 'LIVE';
       $('bar').style.width = '100%';
     }
+  }
+
+  function renderCommit(info) {
+    if (info.text) committedParts.push(info.text);
+    provisionalText = '';
+    renderTranscript();
   }
 
   async function stopAudio() {
@@ -149,8 +171,11 @@
         status('マイク音声を逐次解析しています', 0);
         $('progressValue').textContent = 'LIVE';
         break;
-      case 'segment':
-        renderSegment(msg);
+      case 'partial':
+        renderPartial(msg);
+        break;
+      case 'commit':
+        renderCommit(msg);
         break;
       case 'lag':
         details.textContent = msg.message + '（' + msg.queued + ' 区間待ち）';
@@ -197,8 +222,11 @@
     if (state !== 'idle' || busy) return;
     state = 'starting';
     stopAsked = false;
-    transcriptParts = [];
+    committedParts = [];
+    provisionalText = '';
     segments = 0;
+    revisions = 0;
+    renderTranscript();
     $('result').value = '';
     $('duration').textContent = '';
     error('');

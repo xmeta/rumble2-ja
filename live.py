@@ -11,7 +11,6 @@ import logging
 import math
 import queue
 import threading
-import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -19,6 +18,7 @@ import numpy as np
 from fastapi import WebSocket
 from scipy.signal import resample_poly
 from speech_vad import SileroSpeechSegmenter, SAMPLE_RATE
+from rolling_asr import RollingRecognizer
 from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger("rumble.live")
@@ -44,10 +44,11 @@ class Segment:
     audio: np.ndarray
     number: int
     end_seconds: float
+    end_samples: int
 
 
 class LiveStream:
-    """One mic session with bounded backlog and a single inference thread."""
+    """One mic session with bounded VAD queue and sequential rolling ASR."""
 
     def __init__(self, sample_rate: int, language: str, engine: object,
                  emit: Callable[[dict], None]):
@@ -76,7 +77,8 @@ class LiveStream:
     def _enqueue(self, raw: np.ndarray, end_samples: int) -> None:
         # The speech detector, not RMS volume, decides whether ASR is needed.
         segment = Segment(audio=raw, number=self.segments_enqueued + 1,
-                          end_seconds=round(end_samples / SAMPLE_RATE, 2))
+                          end_seconds=round(end_samples / SAMPLE_RATE, 2),
+                          end_samples=end_samples)
         try:
             self.pending.put_nowait(segment)
         except queue.Full:
@@ -121,6 +123,7 @@ class LiveStream:
             self.emit({"type": "loading", "message": "モデルを準備しています"})
             self.engine.load()
             self.emit({"type": "ready", "message": "録音・認識中"})
+            rolling = RollingRecognizer(self.engine, self.language, self.emit)
             while not self.cancelled.is_set():
                 try:
                     segment = self.pending.get(timeout=0.08)
@@ -130,15 +133,14 @@ class LiveStream:
                     continue
                 if self.cancelled.is_set():
                     break
-                started = time.monotonic()
-                phrase = self.engine.transcribe(segment.audio, self.language)
+                rolling.process(segment.audio, segment.end_samples,
+                                segment.number, self.pending.qsize())
                 self.segments_done += 1
-                self.emit({"type": "segment", "number": segment.number,
-                           "text": phrase, "audio_end_seconds": segment.end_seconds,
-                           "processing_ms": round((time.monotonic() - started) * 1000),
-                           "remaining": self.pending.qsize()})
             if not self.cancelled.is_set():
-                self.emit({"type": "finished", "segments": self.segments_done})
+                rolling.finish()
+                self.emit({"type": "finished", "segments": self.segments_done,
+                           "revisions": rolling.revisions,
+                           "committed_windows": rolling.committed})
         except Exception as exc:
             logger.exception("Real-time microphone transcription failed")
             message = str(exc)

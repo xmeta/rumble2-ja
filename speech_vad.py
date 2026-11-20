@@ -53,6 +53,7 @@ class SileroSpeechSegmenter:
         self.start_sample = 0
         self.silence_start: int | None = None
         self.voiced_frames = 0
+        self.in_continuation = False
 
     def _trim(self, before: int) -> None:
         before = min(before, self.total_samples)
@@ -85,17 +86,19 @@ class SileroSpeechSegmenter:
                 self.active = True
                 self.start_sample = max(self.sample_origin, frame_start-PRE_ROLL_SAMPLES)
                 self.voiced_frames = 0
+                self.in_continuation = False
             self.voiced_frames += 1
             self.silence_start = None
         elif self.active and probability < END_THRESHOLD:
             if self.silence_start is None:
                 self.silence_start = frame_start
             if frame_end - self.silence_start >= END_SILENCE_SAMPLES:
-                complete = self.voiced_frames >= MIN_VOICED_FRAMES
+                complete = self.voiced_frames >= MIN_VOICED_FRAMES or self.in_continuation
                 clip = self._emit(frame_end) if complete else None
                 self.active = False
                 self.silence_start = None
                 self.voiced_frames = 0
+                self.in_continuation = False
                 self._trim(frame_end-PRE_ROLL_SAMPLES)
                 return clip
         elif self.active:
@@ -108,6 +111,7 @@ class SileroSpeechSegmenter:
             clip = self._emit(frame_end)
             self.active = True
             self.start_sample = frame_end
+            self.in_continuation = True
             self.voiced_frames = 0
             self.silence_start = None
             return clip
@@ -143,7 +147,7 @@ class SileroSpeechSegmenter:
         """Finish the final utterance without running ASR on silence alone."""
         if not self.active:
             return []
-        if self.voiced_frames < MIN_VOICED_FRAMES:
+        if self.voiced_frames < MIN_VOICED_FRAMES and not self.in_continuation:
             return []
         if self.total_samples <= self.start_sample:
             return []

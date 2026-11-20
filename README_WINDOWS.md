@@ -3,7 +3,7 @@
 ## 起動
 
 1. Windowsデスクトップの **Rumble 日本語文字起こし (Windows)** をダブルクリックします。
-2. または `D:\Codex\rumble2-ja-windows\dist_lean\RumbleJapanese\RumbleJapanese.exe` を直接実行します（軽量版）。
+2. または `D:\Codex\rumble2-ja-windows\dist_rolling\RumbleJapanese\RumbleJapanese.exe` を直接実行します（ローリング再認識版）。
 3. Windows標準のWebView2を利用した日本語ウィンドウが表示されます。
 4. 音声ファイルをドラッグ＆ドロップ、またはマイクで録音し、「文字起こしを開始」。
 5. **リアルタイム認識**：左側の「ライブ文字起こし」タブから「ライブ認識を開始」を押し、Windowsのマイク使用許可を与えます。話している間に、数秒単位で認識結果が追記されます。「終了して確定」を押すと、残りの音声も処理します。
@@ -17,7 +17,7 @@
 本アプリはフォルダー配布です。`RumbleJapanese.exe` のみをコピーせず、必ず以下のディレクトリを丸ごと保持してください：
 
 ```text
-dist_lean/
+dist_rolling/
 └── RumbleJapanese/
     ├── RumbleJapanese.exe   ← これをダブルクリック
     ├── _internal/            ← Pythonランタイムと依存ライブラリ
@@ -86,3 +86,36 @@ build_lean.cmd
 実測（`du -sh`）：従来版約6.0GB、軽量版約5.4GB。約600MBを削減しました。PyTorchのCUDA DLL約4GBは維持します。RTX 2070 SUPERでの音声ファイル認識、Silero VAD付きライブ認識、オフライン実行を検証済みです。
 
 Windowsによって既存の配布フォルダーがロックされていることがあるため、移動・上書きはしません。`create_shortcut.py --variant optimized` でデスクトップショートカットを軽量版へ切り替えます。`create_shortcut.py --variant full` で従来版へ戻せます。両方を保持するためディスク使用量は増えます。
+
+## ローリング再認識と暫定結果の修正
+
+Silero VADで発話区間を検出し、最初の認識結果を `partial` イベントとして画面に暫定表示します。
+後続発話が届くと、前の区間の**音声データを含めてRumbleに再入力**し、直近の暫定範囲全体を新しい認識結果で置換します。
+以前に認識した文字列を後続の文字列と単純連結する方式ではありません。
+
+再認識対象は最大12秒、またはVADの3区間までです。発話間の無音が4秒を超える場合も、それまでの範囲を確定します。
+VAD区間間には最大480msまでの無音を残します。長時間の無音はバッファに保存しません。
+範囲が切り替わった時点、および録音終了時に `commit` イベントを送ります。
+確定済みテキストは変更されず、**次の発話で修正できるのは現在の暫定範囲だけ**です。
+GUIには、テキスト全体とは別に暫定部分を識別できる表示を追加しています。
+
+単語単位のタイムスタンプや単語アラインメントを実装していないため、
+これは「複数回一致した文字列だけを確定する」アルゴリズムではありません。
+精度の改善は未保証であり、再推論によりGPU負荷と遅延が増える可能性があります。
+
+### Windows版の再ビルドと切り替え
+
+検証済みの軽量版 (`dist_lean`) を保持するため、新版は別ディレクトリにビルドします。
+
+```bat
+cd /d D:\Codex\rumble2-ja-windows
+set RUMBLE_DIST_DIR=dist_rolling
+set RUMBLE_BUILD_DIR=build_rolling
+build_lean.cmd
+.venv\Scripts\python.exe test_exe.py dist_rolling\RumbleJapanese\RumbleJapanese.exe
+.venv\Scripts\python.exe create_shortcut.py --variant rolling
+```
+
+従来の軽量版へ戻すには `create_shortcut.py --variant optimized` を、
+さらに以前のフルビルド版へ戻すには `--variant full` を使います。
+音声ファイルを選んで認識する機能と「録音して変換」機能は従来どおりです。

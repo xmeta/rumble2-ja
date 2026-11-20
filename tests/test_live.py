@@ -121,7 +121,8 @@ def test_websocket_stream_transcribes_without_physical_microphone(monkeypatch):
             if event["type"] in {"finished","error"}:
                 break
     assert msgs[-1]["type"]=="finished",msgs
-    assert [m["text"] for m in msgs if m["type"]=="segment"] == ["今日はいい天気です。"]
+    assert [m["text"] for m in msgs if m["type"]=="partial"] == ["今日はいい天気です。"]
+    assert [m["text"] for m in msgs if m["type"]=="commit"] == ["今日はいい天気です。"]
     assert fake_engine.calls==1
     assert not live_gate["active"]
 
@@ -169,3 +170,50 @@ def test_real_silero_rejects_stationary_noise():
     # A noisy microphone used to trigger the RMS-only fallback recognizer.
     noise = np.random.default_rng(23).normal(0, 0.018, 16000 * 9).astype(np.float32)
     assert add_audio(SileroSpeechSegmenter(), noise) == []
+
+def test_live_revises_earlier_japanese_with_next_utterance(monkeypatch):
+    monkeypatch.setattr(live, "SileroSpeechSegmenter", lambda: SileroSpeechSegmenter(FakeVAD()))
+    texts = iter(["今日は朝。", "今日はさ、えっとどうしようかな。"])
+    received_audio = []
+
+    def transcribe(audio, language):
+        received_audio.append(audio.copy())
+        return next(texts)
+
+    monkeypatch.setattr(engine, "load", lambda: None)
+    monkeypatch.setattr(engine, "transcribe", transcribe)
+    data = np.concatenate([
+        speech(.75), np.zeros(16000, dtype=np.float32),
+        speech(.8), np.zeros(16000, dtype=np.float32),
+    ])
+    with TestClient(app).websocket_connect("/api/live") as ws:
+        ws.send_json({"type":"start", "language":"ja", "sample_rate":16000})
+        for pos in range(0,len(data),4096):
+            ws.send_bytes(data[pos:pos+4096].astype("<f4").tobytes())
+        ws.send_json({"type":"stop"})
+        messages = []
+        while True:
+            msg = ws.receive_json()
+            messages.append(msg)
+            if msg["type"] in {"finished", "error"}:
+                break
+
+    assert messages[-1]["type"] == "finished", messages
+    revisions = [m for m in messages if m["type"] == "partial"]
+    commits = [m for m in messages if m["type"] == "commit"]
+    assert [m["text"] for m in revisions] == [
+        "今日は朝。", "今日はさ、えっとどうしようかな。",
+    ]
+    assert revisions[1]["revised"] is True
+    assert len(received_audio[1]) > len(received_audio[0])
+    assert [m["text"] for m in commits] == ["今日はさ、えっとどうしようかな。"]
+    assert not live_gate["active"]
+
+
+def test_forced_vad_split_short_final_tail_is_preserved():
+    detector = SileroSpeechSegmenter(FakeVAD())
+    # Shortly after a five-second forced split, the user stops talking.
+    clips = add_audio(detector, speech(5.08))
+    assert len(clips) == 2
+    assert clips[1].end_samples == round(5.08 * 16000)
+    assert sum(len(c.audio) for c in clips) == round(5.08 * 16000)

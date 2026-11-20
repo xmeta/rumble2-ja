@@ -37,7 +37,12 @@ with sync_playwright() as playwright:
     page.wait_for_function("() => !document.querySelector('#liveStart').disabled || document.querySelector('#error').textContent.length>0",timeout=85000)
     print("FINAL_STATUS",page.locator("#statusText").inner_text(),flush=True)
     print("FINAL_TEXT",repr(page.locator("#result").input_value()),flush=True)
+    print("COMMITTED",page.locator("#liveCommittedLabel").inner_text(),flush=True)
+    print("DRAFT",page.locator("#liveDraftLabel").inner_text(),flush=True)
     print("JS_ERRORS",errs,flush=True)
+    assert "確定済み" in page.locator("#liveCommittedLabel").inner_text()
+    assert "暫定結果なし" in page.locator("#liveDraftLabel").inner_text()
+    assert "今日は" in page.locator("#result").input_value()
     assert not page.locator("#error").inner_text(),page.locator("#error").inner_text()
     assert not errs,errs
     assert page.locator("#statusText").inner_text() == "文字起こし完了"

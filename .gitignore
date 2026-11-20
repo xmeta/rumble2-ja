@@ -12,4 +12,6 @@ testdata/
 !RumbleJapanese-lean.spec
 build_lean/
 dist_lean/
+build_rolling/
+dist_rolling/
 exe_test_result.json

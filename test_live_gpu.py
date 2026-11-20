@@ -29,6 +29,8 @@ with TestClient(app).websocket_connect("/api/live") as ws:
         if msg["type"] in {"finished","error"}:
             break
 assert seen[-1]["type"] == "finished",seen
-recognized = " ".join(m["text"] for m in seen if m["type"]=="segment")
+assert len([m for m in seen if m["type"] == "partial"]) >= 1
+recognized = " ".join(m["text"] for m in seen if m["type"]=="commit")
+assert [m["text"] for m in seen if m["type"] == "commit"]
 assert "今日は" in recognized and "天気" in recognized, recognized
 print("LIVE_GPU_PASS",repr(recognized),"seconds",round(time.monotonic()-started,2),flush=True)

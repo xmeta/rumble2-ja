@@ -96,13 +96,40 @@ def main():
                     break
         if events[-1]["type"] != "finished":
             raise RuntimeError("EXE live recognition failed: " + str(events))
-        live_text = " ".join(item["text"] for item in events if item["type"] == "segment")
+        partials = [item for item in events if item["type"] == "partial"]
+        commits = [item for item in events if item["type"] == "commit"]
+        if not partials or not commits:
+            raise RuntimeError("Missing rolling partial/commit events: " + str(events))
+        live_text = " ".join(item["text"] for item in commits)
         if "今日は" not in live_text or "天気" not in live_text:
             raise RuntimeError("EXE live transcription mismatch: " + live_text)
         print("EXE_LIVE_JAPANESE_ASR_OK", repr(live_text), flush=True)
+        # Repeat the actual Japanese sample, separated by a speech pause.
+        # The second inference must revise the entire preceding draft.
+        repeated = np.concatenate((pcm, np.zeros(16000, dtype=np.float32), pcm))
+        with connect(f"ws://127.0.0.1:{port}/api/live",
+                     origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
+            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000}))
+            for pos in range(0,len(repeated),4096):
+                ws.send(repeated[pos:pos+4096].astype("<f4").tobytes())
+            ws.send(json.dumps({"type":"stop"}))
+            revisions = []
+            while True:
+                event = json.loads(ws.recv(timeout=120))
+                revisions.append(event)
+                if event["type"] in {"finished","error"}:
+                    break
+        drafts = [e for e in revisions if e["type"]=="partial"]
+        final = [e for e in revisions if e["type"]=="commit"]
+        if revisions[-1]["type"] != "finished" or len(drafts) < 2 or not drafts[1]["revised"]:
+            raise RuntimeError("EXE rolling correction did not occur: " + str(revisions))
+        if not final or "今日は" not in final[-1]["text"]:
+            raise RuntimeError("EXE rolling final text missing: " + str(revisions))
+        print("EXE_ROLLING_RECOGNITION_OK",
+              len(drafts), "partials", len(final), "commits",flush=True)
         print("EXE_ELAPSED", round(time.monotonic()-start, 2), flush=True)
         return {"passed": True, "tested_exe": str(EXE.resolve()), "text": text, "live_passed": True, "live_text": live_text,
-                "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
+                "rolling_passed": True, "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
     finally:
         p.terminate()
         try:

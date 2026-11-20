@@ -38,6 +38,9 @@ select{width:100%;border:1px solid #d1dce6;border-radius:9px;background:#fff;fon
 .track{height:8px;background:#dfe8f0;border-radius:99px;overflow:hidden}.bar{background:linear-gradient(90deg,#159db1,#2ec49a);height:100%;width:0%;transition:width .4s}
 textarea{resize:vertical;min-height:300px;width:100%;padding:15px;border:1px solid #d6e2eb;border-radius:11px;font-family:inherit;font-size:15px;line-height:1.85;color:#192b42;background:#fff}
 .actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:14px}.actions .btn{flex:1;white-space:nowrap}
+.draft-state{margin:12px 0 0;border:1px solid #d4e4ee;border-radius:10px;padding:11px 13px;background:#f5f9fd}
+.draft-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:7px;font-size:12px;color:#566f86}
+.draft-preview{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;color:#215f80;font-style:italic;line-height:1.6}
 .note{border-left:3px solid #62a9ba;color:#63758a;padding:9px 12px;font-size:12px;line-height:1.7;margin-top:17px;background:#f5f9fb}
 #error{color:#a3283f;white-space:pre-wrap;font-size:13px;margin-top:13px;line-height:1.6}
 footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-size:12px;line-height:1.7}
@@ -70,7 +73,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
     <button class="btn" type="button" id="liveStop" disabled>■ 終了して確定</button>
   </div>
   <div id="liveMicStatus" aria-live="polite">Silero VADが発話を検出して自動的に文字起こしします。</div>
-  <div class="muted" id="liveDetails">発話終了から約0.4秒で区間を確定。連続発話は最大約5秒で分割します。</div>
+  <div class="muted" id="liveDetails">Silero VADの区間を最大12秒・3区間で再認識し、暫定テキストを更新します。</div>
 </div>
 </div>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
@@ -82,9 +85,13 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 <div class="panelhead"><h3>2. 文字起こし結果</h3><span class="small" id="duration"></span></div>
 <div class="status" aria-live="polite"><div class="statusrow"><span id="statusText">音声の入力を待っています</span><span id="progressValue">0%</span></div><div class="track"><div id="bar" class="bar"></div></div></div>
 <textarea id="result" placeholder="音声を選択して「文字起こしを開始」を押すと、結果がここに表示されます。" aria-label="文字起こし結果"></textarea>
+<div class="draft-state" id="liveTranscriptState" hidden>
+  <div class="draft-head"><span id="liveCommittedLabel">確定済み 0 区間</span><span id="liveDraftLabel">暫定結果なし</span></div>
+  <div class="draft-preview" id="liveDraftPreview" aria-live="polite">次の発話を待っています</div>
+</div>
 <div class="actions"><button id="copy" class="btn" type="button" disabled>テキストをコピー</button><button id="download" class="btn" type="button" disabled>TXTを保存</button><button id="cancel" class="btn quiet" type="button" disabled>処理を中止</button></div>
 <p id="error" role="alert"></p>
-<div class="note">ライブ文字起こしにはローカル実行のSilero VADを使用し、無音中の不要な認識を抑えます。表示には推論分の遅れがあり、長い連続発話は最大約5秒で区切ります。話者分離・正確なタイムスタンプは非対応です。</div>
+<div class="note">ライブ文字起こしではSilero VADの区間ごとに表示を更新し、後続音声を含めて直近の暫定結果を修正します。直近12秒または3区間を超えた部分と録音終了時の結果は確定し、以後変更しません。推論負荷により表示が遅れる場合があります。話者分離・正確なタイムスタンプは非対応です。</div>
 </section>
 </div>
 </main>

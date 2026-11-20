@@ -1,6 +1,6 @@
 """Set the Windows desktop shortcut to either verified native EXE variant.
 
-Defaults to the optimized bundle. Restore the full bundle with --variant full.
+Defaults to the rolling-ASR bundle. Restore the full bundle with --variant full.
 No deletions or directory replacement; suitable for locked Windows folders.
 """
 from __future__ import annotations
@@ -13,10 +13,10 @@ import win32com.client
 
 ROOT = Path(r"D:\Codex\rumble2-ja-windows")
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--variant", choices=("optimized", "full"), default="optimized")
+parser.add_argument("--variant", choices=("rolling", "optimized", "full"), default="rolling")
 args = parser.parse_args()
 
-folder = "dist_lean" if args.variant == "optimized" else "dist"
+folder = {"rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
 home = ROOT / folder / "RumbleJapanese"
 exe = home / "RumbleJapanese.exe"
 if not exe.is_file():
@@ -29,9 +29,7 @@ shortcut = win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(shortcut
 shortcut.TargetPath = str(exe)
 shortcut.WorkingDirectory = str(home)
 shortcut.Description = (
-    "Rumble Japanese offline speech-to-text (optimized)"
-    if args.variant == "optimized"
-    else "Rumble Japanese offline speech-to-text (full)"
+    f"Rumble Japanese offline speech-to-text ({args.variant})"
 )
 shortcut.IconLocation = str(exe) + ",0"
 shortcut.Save()
