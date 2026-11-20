@@ -1,6 +1,6 @@
 """Set the Windows desktop shortcut to either verified native EXE variant.
 
-Defaults to the rolling-ASR bundle. Restore the full bundle with --variant full.
+Defaults to the quality-enhanced bundle. Restore the full bundle with --variant full.
 No deletions or directory replacement; suitable for locked Windows folders.
 """
 from __future__ import annotations
@@ -13,10 +13,10 @@ import win32com.client
 
 ROOT = Path(r"D:\Codex\rumble2-ja-windows")
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--variant", choices=("rolling", "optimized", "full"), default="rolling")
+parser.add_argument("--variant", choices=("quality", "rolling", "optimized", "full"), default="quality")
 args = parser.parse_args()
 
-folder = {"rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
+folder = {"quality":"dist_quality", "rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
 home = ROOT / folder / "RumbleJapanese"
 exe = home / "RumbleJapanese.exe"
 if not exe.is_file():

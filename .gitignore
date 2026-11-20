@@ -14,4 +14,6 @@ build_lean/
 dist_lean/
 build_rolling/
 dist_rolling/
+build_quality/
+dist_quality/
 exe_test_result.json

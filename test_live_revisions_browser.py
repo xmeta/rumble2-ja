@@ -41,9 +41,17 @@ with sync_playwright() as playwright:
     response = page.goto(URL,wait_until="networkidle",timeout=25000)
     assert response.status == 200
     page.locator("#tabLive").click()
+    page.locator("#asrAdvanced summary").click()
+    page.locator("#asrVocabulary").fill("Silero VAD, D-BASE")
+    page.locator("#asrDigits").uncheck()
     page.locator("#liveStart").click()
     page.wait_for_function("() => !!window.__mockSocket && window.__mockSocket.readyState === 1 && window.__mockSocket.sent.length > 0",timeout=25000)
     assert page.locator("#liveTranscriptState").is_visible()
+    start_options = page.evaluate("() => JSON.parse(window.__mockSocket.sent[0])")
+    assert start_options["vocabulary"] == "Silero VAD, D-BASE"
+    assert start_options["filler"] is True
+    assert start_options["digits"] is False
+    assert start_options["final_pass"] is True
 
     emit = lambda event: page.evaluate("(event) => window.__emitTranscript(event)", event)
     emit({"type":"partial","text":"今日は朝。","revision":1,"revised":False,

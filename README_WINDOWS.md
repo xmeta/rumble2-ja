@@ -3,7 +3,7 @@
 ## 起動
 
 1. Windowsデスクトップの **Rumble 日本語文字起こし (Windows)** をダブルクリックします。
-2. または `D:\Codex\rumble2-ja-windows\dist_rolling\RumbleJapanese\RumbleJapanese.exe` を直接実行します（ローリング再認識版）。
+2. または `D:\Codex\rumble2-ja-windows\dist_quality\RumbleJapanese\RumbleJapanese.exe` を直接実行します（ローリング再認識版）。
 3. Windows標準のWebView2を利用した日本語ウィンドウが表示されます。
 4. 音声ファイルをドラッグ＆ドロップ、またはマイクで録音し、「文字起こしを開始」。
 5. **リアルタイム認識**：左側の「ライブ文字起こし」タブから「ライブ認識を開始」を押し、Windowsのマイク使用許可を与えます。話している間に、数秒単位で認識結果が追記されます。「終了して確定」を押すと、残りの音声も処理します。
@@ -17,7 +17,7 @@
 本アプリはフォルダー配布です。`RumbleJapanese.exe` のみをコピーせず、必ず以下のディレクトリを丸ごと保持してください：
 
 ```text
-dist_rolling/
+dist_quality/
 └── RumbleJapanese/
     ├── RumbleJapanese.exe   ← これをダブルクリック
     ├── _internal/            ← Pythonランタイムと依存ライブラリ
@@ -93,7 +93,7 @@ Silero VADで発話区間を検出し、最初の認識結果を `partial` イ�
 後続発話が届くと、前の区間の**音声データを含めてRumbleに再入力**し、直近の暫定範囲全体を新しい認識結果で置換します。
 以前に認識した文字列を後続の文字列と単純連結する方式ではありません。
 
-再認識対象は最大12秒、またはVADの3区間までです。発話間の無音が4秒を超える場合も、それまでの範囲を確定します。
+再認識対象は最大12秒、またはVADの5区間までです。発話間の無音が4秒を超える場合も、それまでの範囲を確定します。
 VAD区間間には最大480msまでの無音を残します。長時間の無音はバッファに保存しません。
 範囲が切り替わった時点、および録音終了時に `commit` イベントを送ります。
 確定済みテキストは変更されず、**次の発話で修正できるのは現在の暫定範囲だけ**です。
@@ -112,10 +112,45 @@ cd /d D:\Codex\rumble2-ja-windows
 set RUMBLE_DIST_DIR=dist_rolling
 set RUMBLE_BUILD_DIR=build_rolling
 build_lean.cmd
-.venv\Scripts\python.exe test_exe.py dist_rolling\RumbleJapanese\RumbleJapanese.exe
+.venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
 .venv\Scripts\python.exe create_shortcut.py --variant rolling
 ```
 
 従来の軽量版へ戻すには `create_shortcut.py --variant optimized` を、
 さらに以前のフルビルド版へ戻すには `--variant full` を使います。
 音声ファイルを選んで認識する機能と「録音して変換」機能は従来どおりです。
+
+## 精度改善版（確定制御・専門語・最終確認）
+
+複数回の認識で句点・疑問符・感嘆符まで一致した先頭文を検出し、
+ライブ画面では「一致した文頭（未確定）」と表示します。
+音声と文字の精密なアラインメントがないため、文字数を使って音声を途中で削除する処理は行いません。
+安定した文全体が約1.8秒以上の無音を挟んで続く場合には、その文を確定します。
+そうでない場合も、4秒超の無音、最大12秒・5区間のバッファ上限、録音終了時には確定します。
+バッファ上限による確定は精度を保証する意味ではありません。
+
+会話・固有名詞の設定画面では、Rumble公式のfiller（フィラー保持）、
+verbatim（繰り返し保持）、digits（数字表記）を変更できます。
+専門用語は300文字以内の語彙リストをVocabulary形式でモデルに渡します。
+音声に含まれない語を誘導する可能性があるため、効果は実音声で評価してください。
+録音を始めた時点のオプションをジョブ単位で固定し、ライブとファイル認識に適用します。
+
+ライブの2区間以上を確定する際は、オプションが有効なら、
+途中のgreedy推論と異なる2ビーム探索で一度だけ確認します。
+GPUメモリ不足が発生した場合は明示的に警告して前の結果を保持します。
+高負荷時は「発話終了時に2候補で確認」をオフにできます。
+ファイルの通常認識にはローリング最終確認を適用しません。
+
+### 新版のビルドとロールバック
+
+    cd /d D:\Codex\rumble2-ja-windows
+    set RUMBLE_DIST_DIR=dist_quality
+    set RUMBLE_BUILD_DIR=build_quality
+    build_lean.cmd
+    .venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
+    .venv\Scripts\python.exe create_shortcut.py --variant quality
+
+前のローリング版へ戻す場合は create_shortcut.py --variant rolling、
+以前の軽量版へ戻す場合は --variant optimized を指定します。
+アプリの展開後サイズはCUDA関連DLLを含むため約5.4GBです。
+精度・処理時間が本当に改善するかは、日本語の正解付き会話音声でCERと遅延を比較してください。

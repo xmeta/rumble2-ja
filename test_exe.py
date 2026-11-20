@@ -84,7 +84,9 @@ def main():
             pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
         with connect(f"ws://127.0.0.1:{port}/api/live",
                      origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
-            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000}))
+            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,
+                                "filler":True,"vocabulary":"Rumble, Silero VAD",
+                                "final_pass":True}))
             for pos in range(0, len(pcm), 4096):
                 ws.send(pcm[pos:pos+4096].astype("<f4").tobytes())
             ws.send(json.dumps({"type":"stop"}))
@@ -109,7 +111,9 @@ def main():
         repeated = np.concatenate((pcm, np.zeros(16000, dtype=np.float32), pcm))
         with connect(f"ws://127.0.0.1:{port}/api/live",
                      origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
-            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000}))
+            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,
+                                "filler":True,"vocabulary":"Rumble, Silero VAD",
+                                "final_pass":True}))
             for pos in range(0,len(repeated),4096):
                 ws.send(repeated[pos:pos+4096].astype("<f4").tobytes())
             ws.send(json.dumps({"type":"stop"}))
@@ -125,6 +129,8 @@ def main():
             raise RuntimeError("EXE rolling correction did not occur: " + str(revisions))
         if not final or "今日は" not in final[-1]["text"]:
             raise RuntimeError("EXE rolling final text missing: " + str(revisions))
+        if not any(e.get("pass") == "final_pass" for e in drafts):
+            raise RuntimeError("EXE missing beam-search verification pass: " + str(revisions))
         print("EXE_ROLLING_RECOGNITION_OK",
               len(drafts), "partials", len(final), "commits",flush=True)
         print("EXE_ELAPSED", round(time.monotonic()-start, 2), flush=True)

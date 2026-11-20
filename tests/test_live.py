@@ -26,7 +26,7 @@ class FakeEngine:
     def load(self):
         return None
 
-    def transcribe(self, audio, language):
+    def transcribe(self, audio, language, options=None, *, verify=False):
         assert language == "ja"
         assert audio.dtype == np.float32
         assert len(audio) > 1600
@@ -176,9 +176,9 @@ def test_live_revises_earlier_japanese_with_next_utterance(monkeypatch):
     texts = iter(["今日は朝。", "今日はさ、えっとどうしようかな。"])
     received_audio = []
 
-    def transcribe(audio, language):
+    def transcribe(audio, language, options=None, *, verify=False):
         received_audio.append(audio.copy())
-        return next(texts)
+        return next(texts, "今日はさ、えっとどうしようかな。")
 
     monkeypatch.setattr(engine, "load", lambda: None)
     monkeypatch.setattr(engine, "transcribe", transcribe)
@@ -202,10 +202,11 @@ def test_live_revises_earlier_japanese_with_next_utterance(monkeypatch):
     revisions = [m for m in messages if m["type"] == "partial"]
     commits = [m for m in messages if m["type"] == "commit"]
     assert [m["text"] for m in revisions] == [
-        "今日は朝。", "今日はさ、えっとどうしようかな。",
+        "今日は朝。", "今日はさ、えっとどうしようかな。", "今日はさ、えっとどうしようかな。",
     ]
     assert revisions[1]["revised"] is True
     assert len(received_audio[1]) > len(received_audio[0])
+    assert len(received_audio) == 3
     assert [m["text"] for m in commits] == ["今日はさ、えっとどうしようかな。"]
     assert not live_gate["active"]
 

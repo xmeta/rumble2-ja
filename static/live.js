@@ -78,10 +78,13 @@
   }
 
   function renderPartial(info) {
-    segments += 1;
+    if (info.pass !== 'final_pass') segments += 1;
     revisions += info.revised ? 1 : 0;
     provisionalText = info.text || '';
     renderTranscript();
+    $('liveAgreementLabel').textContent = info.agreement_prefix ?
+      '2回の認識で一致した文頭（まだ確定ではありません）：' + info.agreement_prefix :
+      '安定した文頭の判定を待っています';
     $('duration').textContent = (info.audio_end_seconds ?? 0).toFixed(1) + ' 秒';
     details.textContent = '認識済み ' + segments + ' 区間 / ' +
       '再認識 ' + revisions + ' 回 / ' +
@@ -99,6 +102,7 @@
     if (info.text) committedParts.push(info.text);
     provisionalText = '';
     renderTranscript();
+    $('liveAgreementLabel').textContent = '確定済み';
   }
 
   async function stopAudio() {
@@ -180,6 +184,9 @@
       case 'lag':
         details.textContent = msg.message + '（' + msg.queued + ' 区間待ち）';
         break;
+      case 'notice':
+        details.textContent = msg.message;
+        break;
       case 'finalizing':
         setLiveStatus('最後の音声を認識しています');
         status('残りの音声を処理中', 85);
@@ -227,6 +234,7 @@
     segments = 0;
     revisions = 0;
     renderTranscript();
+    $('liveAgreementLabel').textContent = '安定した文頭の判定を待っています';
     $('result').value = '';
     $('duration').textContent = '';
     error('');
@@ -266,7 +274,10 @@
         try {
           socket.send(JSON.stringify({
             type:'start', language:$('language').value,
-            sample_rate:audioContext.sampleRate
+            sample_rate:audioContext.sampleRate,
+            filler:$('asrFiller').checked, verbatim:$('asrVerbatim').checked,
+            digits:$('asrDigits').checked, final_pass:$('asrFinalPass').checked,
+            vocabulary:$('asrVocabulary').value
           }));
           audioSource.connect(worklet);
           // The silent output keeps the worklet processing without feedback.

@@ -21,6 +21,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from asr_options import TranscriptionOptions
 
 ROOT = Path(__file__).resolve().parent
 MODEL_ID = "Reson8/Rumble-2-Flash"
@@ -49,6 +50,7 @@ class Job:
     language: str
     source: Path
     directory: Path
+    options: TranscriptionOptions = field(default_factory=TranscriptionOptions)
     state: str = "queued"
     message: str = "処理待ち"
     progress: int = 0
@@ -118,18 +120,26 @@ class ModelEngine:
                         pass
                 raise
 
-    def transcribe(self, audio: np.ndarray, language: str) -> str:
+    def transcribe(self, audio: np.ndarray, language: str,
+                   options: TranscriptionOptions | None = None,
+                   *, verify: bool = False) -> str:
         self.load()
         import torch
 
         # The model's API accepts mono 16 kHz float32 NumPy audio.
-        options = {"audio": audio}
+        opts = options if options is not None else TranscriptionOptions()
+        request = {"audio": audio, **opts.request_kwargs()}
         if LANGUAGES[language]:
-            options["language"] = LANGUAGES[language]
-        inputs = self.processor.apply_transcription_request(**options)
+            request["language"] = LANGUAGES[language]
+        inputs = self.processor.apply_transcription_request(**request)
         inputs = inputs.to(self.model.device, dtype=self.model.dtype)
         with torch.inference_mode():
-            output = self.model.generate(**inputs, max_new_tokens=512, do_sample=False)
+            # The optional final pass uses a distinct decoder search,
+            # not an identical deterministic re-run of the same waveform.
+            output = self.model.generate(
+                **inputs, max_new_tokens=512, do_sample=False,
+                num_beams=2 if verify else 1,
+            )
         generated = output[:, inputs["input_ids"].shape[-1]:]
         result = self.processor.decode(generated, return_format="transcription_only")
         return str(result[0]).strip() if result else ""
@@ -196,7 +206,7 @@ def run_job(job: Job) -> None:
             if job.cancelled.is_set():
                 raise Cancelled()
             job.message = f"文字起こし中：{i+1}/{job.chunks_total} 区間"
-            phrase = engine.transcribe(audio, job.language)
+            phrase = engine.transcribe(audio, job.language, job.options)
             if phrase:
                 job.text += ("\n" if job.text else "") + phrase
             job.chunks_done = i + 1
@@ -248,9 +258,19 @@ def health():
 
 
 @app.post("/api/transcribe", status_code=202)
-async def submit(audio: UploadFile = File(...), language: str = Form("ja")):
+async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
+                 filler: bool = Form(False), verbatim: bool = Form(True),
+                 digits: bool = Form(True), vocabulary: str = Form(""),
+                 final_pass: bool = Form(True)):
     if language not in LANGUAGES:
         raise HTTPException(400, "言語設定が不正です")
+    try:
+        options = TranscriptionOptions.parse(
+            filler=filler, verbatim=verbatim, digits=digits,
+            vocabulary=vocabulary, final_pass=final_pass,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     filename = Path((audio.filename or "recording.webm").replace("\\", "/")).name[:120]
     if Path(filename).suffix.lower() not in EXTENSIONS:
         raise HTTPException(400, "対応する音声形式ではありません")
@@ -274,7 +294,7 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja")):
         if not size:
             raise HTTPException(400, "空のファイルです")
         job = Job(id=uuid.uuid4().hex, name=filename, language=language,
-                  source=source, directory=directory)
+                  source=source, directory=directory, options=options)
         with jobs_lock:
             if live_gate["active"]:
                 raise HTTPException(409, "リアルタイム認識中はファイルを処理できません")

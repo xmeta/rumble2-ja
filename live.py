@@ -19,6 +19,7 @@ from fastapi import WebSocket
 from scipy.signal import resample_poly
 from speech_vad import SileroSpeechSegmenter, SAMPLE_RATE
 from rolling_asr import RollingRecognizer
+from asr_options import TranscriptionOptions
 from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger("rumble.live")
@@ -51,13 +52,15 @@ class LiveStream:
     """One mic session with bounded VAD queue and sequential rolling ASR."""
 
     def __init__(self, sample_rate: int, language: str, engine: object,
-                 emit: Callable[[dict], None]):
+                 emit: Callable[[dict], None],
+                 options: TranscriptionOptions | None = None):
         if sample_rate < 8000 or sample_rate > 96000:
             raise LiveError("サンプルレートが対応範囲外です（8～96 kHz）")
         self.sample_rate = sample_rate
         self.language = language
         self.engine = engine
         self.emit = emit
+        self.options = options if options is not None else TranscriptionOptions()
         self.segmenter = SileroSpeechSegmenter()
         self.pending: queue.Queue[Segment] = queue.Queue(maxsize=MAX_PENDING_SEGMENTS)
         self.total_samples = 0
@@ -123,7 +126,7 @@ class LiveStream:
             self.emit({"type": "loading", "message": "モデルを準備しています"})
             self.engine.load()
             self.emit({"type": "ready", "message": "録音・認識中"})
-            rolling = RollingRecognizer(self.engine, self.language, self.emit)
+            rolling = RollingRecognizer(self.engine, self.language, self.emit, self.options)
             while not self.cancelled.is_set():
                 try:
                     segment = self.pending.get(timeout=0.08)
@@ -188,7 +191,11 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
             sample_rate = start.get("sample_rate")
             if type(sample_rate) is not int:
                 raise LiveError("サンプルレートが不正です")
-            session = LiveStream(sample_rate, start["language"], engine, emit)
+            try:
+                options = TranscriptionOptions.from_ws(start)
+            except ValueError as exc:
+                raise LiveError(str(exc)) from exc
+            session = LiveStream(sample_rate, start["language"], engine, emit, options)
             with jobs_lock:
                 if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
                     raise LiveError("他の音声認識を処理中です。完了後に再試行してください。")
