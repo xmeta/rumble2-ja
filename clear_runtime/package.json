@@ -1,0 +1,13 @@
+{
+  "name": "rumble-clear-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@desert-ant-labs/clear": "4.3.0",
+    "@litertjs/core": "^2.5.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}

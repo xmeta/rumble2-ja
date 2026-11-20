@@ -268,6 +268,8 @@ def health():
     return {"ok": True, "model": MODEL_ID, "device": engine.device,
             "model_loaded": engine.model is not None,
             "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
+            "clear_available": all((ROOT / "static" / "clear-assets" / f).is_file()
+                                   for f in ("clear-studio.tflite", "ClearWeb.wasm", "clear-web.js")),
             "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
 
 

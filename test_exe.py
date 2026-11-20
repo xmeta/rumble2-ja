@@ -133,6 +133,19 @@ def main():
             raise RuntimeError("EXE missing beam-search verification pass: " + str(revisions))
         print("EXE_ROLLING_RECOGNITION_OK",
               len(drafts), "partials", len(final), "commits",flush=True)
+        if "--check-clear" in sys.argv[2:]:
+            assets = EXE.parent / "_internal" / "static" / "clear-assets"
+            for required in ("clear-studio.tflite", "ClearWeb.wasm",
+                             "clear-web.js", "CLEAR_SDK_LICENSE.md",
+                             "THIRD_PARTY_NOTICES.md"):
+                if not (assets / required).is_file():
+                    raise RuntimeError("Clear asset is missing: " + required)
+            test_env = dict(offline, RUMBLE_TEST_BASE=base)
+            for test in ("test_clear_file_gpu_browser.py", "test_clear_live_gpu_browser.py"):
+                print("EXE_CLEAR_TEST_START", test, flush=True)
+                subprocess.run([sys.executable, str(ROOT / test)],
+                               cwd=str(ROOT), env=test_env, check=True, timeout=200)
+            print("EXE_CLEAR_FILE_LIVE_OK", flush=True)
         noise_tested = False
         if "--check-isolator" in sys.argv[2:]:
             # Confirm real model weights are available offline in the bundle.

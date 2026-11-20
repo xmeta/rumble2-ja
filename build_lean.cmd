@@ -22,6 +22,13 @@ xcopy /y /s /e /q model "%RUMBLE_BUNDLE%\model" >nul
 if errorlevel 1 exit /b 1
 .venv\Scripts\python.exe -c "from importlib.metadata import distribution; from pathlib import Path; import shutil; d=distribution('silero-vad'); p=next(x for x in d.files if str(x).endswith('licenses/LICENSE')); shutil.copyfile(d.locate_file(p), Path(__import__('os').environ['RUMBLE_BUNDLE']) / 'SILERO_VAD_LICENSE.txt')"
 if errorlevel 1 exit /b 1
+rem Clear browser model is optional and is bundled from the generated static/ folder.
+rem Never ship an incomplete mode that lacks the SDK or model weights.
+if /I "%RUMBLE_BUNDLE_CLEAR%"=="1" (
+    if not exist static\clear-assets\clear-studio.tflite exit /b 1
+    if not exist static\clear-assets\ClearWeb.wasm exit /b 1
+    if not exist static\clear-assets\clear-web.js exit /b 1
+)
 rem Optional Inworld Voice Isolator, pinned locally for fully offline operation.
 if /I "%RUMBLE_BUNDLE_ISOLATOR%"=="1" (
     if not exist voice_models\denoiser.safetensors exit /b 1

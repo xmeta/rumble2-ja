@@ -23,6 +23,9 @@
   let revisions = 0;
   let stopAsked = false;
   let finishingUi = false;
+  let clearStream = null;
+  let clearModule = null;
+  let useClear = false;
   const MAX_SOCKET_BUFFER = 8 * 1024 * 1024;
 
   function setLiveStatus(value) {
@@ -142,6 +145,9 @@
       try { socket.close(); } catch (_) {}
       socket = null;
     }
+    clearStream = null;
+    clearModule = null;
+    useClear = false;
     state = 'idle';
     finishingUi = false;
     setBusy(false);
@@ -208,6 +214,15 @@
     liveStop.disabled = true;
     setLiveStatus('録音を停止し、残りの音声を処理しています');
     await stopAudio();
+    if (clearStream) {
+      try {
+        setLiveStatus('Clearの残りの音声を処理しています');
+        await clearStream.finish();
+      } catch (exc) {
+        await finishLive('Clearのライブ処理に失敗しました: ' + exc.message);
+        return;
+      }
+    }
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({type:'stop'}));
     } else {
@@ -244,24 +259,39 @@
     setLiveStatus('マイクへのアクセスを確認しています');
     status('マイクの準備中', 0);
     try {
+      validateClear();
+      useClear=$('asrNoiseReduction').checked && $('asrNoiseModel').value==='clear';
+      if (useClear) {
+        setLiveStatus('Clearモデルを読み込んでいます（初回は時間がかかります）');
+        const integrator=await import('/static/clear-integration.js');
+        clearModule=await integrator.initializeClear();
+        clearStream=integrator.createClearLiveStream(
+          clearModule,
+          buffer=>sendAudio(buffer),
+          exc=>{error('Clearの処理が追いつきません: '+exc.message);requestStop();}
+        );
+      }
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('この環境はマイク入力に対応していません。');
       if (!window.AudioWorkletNode || !window.WebSocket) throw new Error('AudioWorklet / WebSocket が利用できません。');
-      const isolate = $('asrNoiseReduction').checked;
+      const isolate = $('asrNoiseReduction').checked && $('asrNoiseModel').value==='inworld';
       media = await navigator.mediaDevices.getUserMedia({
         audio: {channelCount:1, echoCancellation:true,
                 noiseSuppression:!isolate, autoGainControl:!isolate}
       });
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      audioContext = new AudioContextClass({sampleRate:isolate ? 48000 : 16000});
-      if (isolate && audioContext.sampleRate !== 48000)
-        throw new Error('Voice Isolatorには48kHzのマイク入力が必要です');
+      audioContext = new AudioContextClass({sampleRate:(isolate || useClear) ? 48000 : 16000});
+      if ((isolate || useClear) && audioContext.sampleRate !== 48000)
+        throw new Error('ノイズ除去には48kHzのマイク入力が必要です');
       if (!audioContext.audioWorklet) throw new Error('音声処理機能が無効です。');
       await audioContext.audioWorklet.addModule('/static/mic-worklet.js');
       worklet = new AudioWorkletNode(audioContext, 'rumble-mic-pcm', {
         numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1]
       });
       worklet.port.onmessage = event => {
-        if (event.data instanceof Float32Array) sendAudio(event.data.buffer);
+        if (event.data instanceof Float32Array) {
+          if (useClear && clearStream) clearStream.push(event.data);
+          else sendAudio(event.data.buffer);
+        }
       };
       audioSource = audioContext.createMediaStreamSource(media);
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -279,7 +309,7 @@
         try {
           socket.send(JSON.stringify({
             type:'start', language:$('language').value,
-            sample_rate:audioContext.sampleRate,
+            sample_rate:useClear ? 16000 : audioContext.sampleRate,
             filler:$('asrFiller').checked, verbatim:$('asrVerbatim').checked,
             digits:$('asrDigits').checked, final_pass:$('asrFinalPass').checked,
             vocabulary:$('asrVocabulary').value,
@@ -292,7 +322,7 @@
           if (audioContext.state !== 'running') throw new Error('マイク音声の処理を開始できません。');
           state = 'capturing';
           startedAt = Date.now();
-          setLiveStatus(isolate ? 'マイク録音中・ノイズ除去を準備しています' : 'マイク録音中・認識結果を待っています');
+          setLiveStatus((isolate || useClear) ? 'マイク録音中・ノイズ除去を使用しています' : 'マイク録音中・認識結果を待っています');
           liveStop.disabled = false;
           liveTimer = setInterval(() => {
             if (state === 'capturing') {

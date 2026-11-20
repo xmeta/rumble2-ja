@@ -208,3 +208,58 @@ Voice Isolatorの出力でSilero VADが発話を検出しなかった場合、�
 ノイズ除去後に検出区間が0だったケースのみ）。原音声で検出できなかった
 発話まで復元できるわけではありません。確定処理は、InworldとSilero
 両方のflushが完了し、すべての区間を推論キューへ投入してから終了します。
+
+## Clear（Desert Ant Labs）による軽量ノイズ除去
+
+UI「Inworld Voice Isolatorでノイズ除去」のチェック欄に加えて、モデルの
+選択欄があり、Inworld Voice Isolator と Clear by Desert Ant Labs を切り替えられます。
+**初期設定はノイズ除去OFF**です。既存のInworldとノイズ除去OFFは従来どおりです。
+
+Clearは公式ブラウザSDK（@desert-ant-labs/clear 4.3.0）と
+LiteRT.jsを使用し、ブラウザ/WebView2で音声を処理します。録音音声は処理のために
+外部サーバーへ送られません。Clear-Studio v0.3.0の48kHzモデルは約49MBで、
+ClearWeb.wasmやLiteRT WASMを含む配置容量は約128MBです。
+録音・ファイルは認識前に変換し、16kHz WAVとして既存のRumbleへ渡します。
+ライブ認識は約2秒ずつClear SDKに渡し、出力を1秒以下のWebSocketパケットに
+分けてSilero VAD・Rumbleへ送ります（遅延・区間境界での音質劣化に注意）。
+Clearの長い録音はブラウザのメモリを圧迫するため、ファイル前処理は10分以内・
+150MB以内に制限しています。それ以上はInworldを使用してください。
+
+### ライセンスと通信について
+
+Clearは**Apache-2.0などのオープンソースライセンスではありません**。
+[Desert Ant Labs Source-Available License](https://license.desertant.com/)
+に従う必要があり、SDKには利用インストール数を記録する**必須の月次ライセンス確認**
+があります。アプリ識別情報などが送信され、録音音声や認識結果は送信されません。
+**この通信を無効化・迂回してはいけません。** 完全なエアギャップ／オフライン
+運用には署名されたオフラインライセンスを開発元（licensing@desertant.com）
+から入手してください。通常の利用ではGUIでモデル選択後に説明を確認し、
+同意チェックをした場合だけClearを初期化します。
+
+公式SDKをそのまま使用し、ライセンス確認の実装は変更していません。
+「Powered by Desert Ant Labs」の表記と公式サイトへのリンクを画面に設置しています。
+SDKとモデルのLICENSE/NOTICEは static/clear-assets/ に同梱します。
+ライセンス条件（無償利用の上限、再配布、競合モデル学習の制限など）も
+正式な利用前に確認してください。
+
+### アセットの再取得・配布ビルド
+
+ソースのGit管理には重み・WASM・node_modulesを含めません。
+下記コマンドでライセンス条件に同意したうえで、固定バージョンの
+公式SDK・モデルファイルを検証付きでダウンロードしてビルドします。
+
+    cd /d D:\Codex\rumble2-ja-windows
+    .venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
+    set RUMBLE_DIST_DIR=dist_isolator
+    set RUMBLE_BUILD_DIR=build_isolator
+    set RUMBLE_BUNDLE_ISOLATOR=1
+    set RUMBLE_BUNDLE_CLEAR=1
+    build_lean.cmd
+
+Clearに必要なモデル／JS／WASMアセットは配布版の _internal/static/clear-assets
+に同梱され、初回実行時にも推論用重みをダウンロードしません。
+ただし上記のライセンス確認の通信は別途必要です。
+既存のInworldモデルも voice_models/ に同梱されます。
+
+ノイズ除去によってCERが必ず改善する保証はありません。特に小声、短い助詞、
+背景の複数話者を含む音声をClearあり・なし・Inworldで比較してください。

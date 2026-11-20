@@ -20,3 +20,7 @@ exe_test_result.json
 voice_models/
 build_isolator/
 dist_isolator/
+
+# Reproducibly generated licensed Clear browser assets (see prepare_clear_runtime.py).
+clear_runtime/node_modules/
+static/clear-assets/

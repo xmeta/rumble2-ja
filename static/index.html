@@ -86,11 +86,23 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 <p class="muted">通常は「日本語」を選ぶと誤認識を抑えやすくなります。</p>
 <div class="asr-settings" id="noiseReductionPanel">
   <label class="option" for="asrNoiseReduction"><input id="asrNoiseReduction" type="checkbox">
-    <strong>Inworld Voice Isolatorでノイズ除去</strong>（初期OFF）
+    <strong>ノイズ除去を使用する</strong>（初期OFF）
   </label>
+  <label for="asrNoiseModel" class="label">ノイズ除去モデル</label>
+  <select id="asrNoiseModel">
+    <option value="inworld" selected>Inworld Voice Isolator（高負荷・完全オフライン）</option>
+    <option value="clear">Clear by Desert Ant Labs（軽量・ブラウザ処理）</option>
+  </select>
   <div class="asr-help" id="noiseReductionInfo" role="status">
-    ONの場合、音声を48kHzで分離してからRumbleへ渡します。録音・ライブ両方に適用され、
-    VRAMが10GB以下のGPUではノイズ除去をCPUで行うため、処理時間が長くなります。複数人の会話では一部の声が消える場合があります。
+    初期設定はOFFです。ONの場合、選択したモデルでノイズ除去します。
+  </div>
+  <label class="option" id="clearAgreementRow" hidden><input type="checkbox" id="asrClearAgreement">
+    Clearのライセンスと月次利用確認の通信を理解し、使用に同意する
+  </label>
+  <div class="asr-help" id="clearLicenseNote" hidden>
+    Clearは独自のソース公開ライセンスです。SDKはライセンス確認のためインストール識別子・アプリ情報などを送信します（録音音声や文字起こし内容は送信しません）。
+    完全オフラインでの正式利用には開発元のオフラインライセンスが必要です。
+    <a href="https://license.desertant.com/" rel="noopener noreferrer" target="_blank">利用条件</a>
   </div>
 </div>
 <details class="asr-settings" id="asrAdvanced">
@@ -120,14 +132,31 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 </section>
 </div>
 </main>
-<footer>Rumble-2-Flash by Reson8（Apache-2.0）を利用した非公式ローカルアプリ。録音や音声は外部APIへ送信されません。Windowsネイティブ版にはモデルを同梱しています。</footer>
+<footer>Rumble-2-Flash by Reson8（Apache-2.0）を利用した非公式ローカルアプリ。録音や音声は外部APIへ送信されません。Clear選択時のみSDKがライセンス確認の通信を行います。
+<a href="https://desertant.com" target="_blank" rel="noopener noreferrer">Powered by Desert Ant Labs</a>。</footer>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-let selectedFile=null, recorder=null, micStream=null, parts=[], recordingStart=0, clock=null, jobId=null, polling=null, previewUrl=null, busy=false;
+let selectedFile=null, recorder=null, micStream=null, parts=[], recordingStart=0, clock=null, jobId=null, polling=null, previewUrl=null, busy=false, clearCancelRequested=false;
+function noiseSettings(){
+  const enabled=$('asrNoiseReduction').checked;
+  const clear=$('asrNoiseModel').value==='clear';
+  $('clearAgreementRow').hidden=!clear;
+  $('clearLicenseNote').hidden=!clear;
+  if(!enabled) $('noiseReductionInfo').textContent='ノイズ除去OFF：従来どおり音声をそのまま認識します。';
+  else if(clear) $('noiseReductionInfo').textContent='Clearは約49MBのモデルをブラウザで実行します。録音は10分まで。ライブは約2秒単位で処理するため遅延があります。';
+  else $('noiseReductionInfo').textContent='Inworldは48kHzでノイズ除去します。VRAMが10GiB以下ならCPUで処理し、時間がかかる場合があります。';
+}
+function validateClear(){
+  if($('asrNoiseReduction').checked && $('asrNoiseModel').value==='clear' && !$('asrClearAgreement').checked)
+    throw Error('Clearの利用条件とライセンス確認の通信について確認し、同意欄をチェックしてください。');
+}
+$('asrNoiseReduction').addEventListener('change',noiseSettings);
+$('asrNoiseModel').addEventListener('change',noiseSettings);
+noiseSettings();
 function error(msg){$('error').textContent=msg||'';}
 function status(msg, pct){$('statusText').textContent=msg;$('progressValue').textContent=pct+'%';$('bar').style.width=pct+'%';}
-function setBusy(v){busy=v;$('asrNoiseReduction').disabled=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;$('language').disabled=v;}
+function setBusy(v){busy=v;$('asrNoiseReduction').disabled=v;$('asrNoiseModel').disabled=v;$('asrClearAgreement').disabled=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;$('language').disabled=v;}
 function chooseFile(file){if(!file)return;selectedFile=file;$('fileName').textContent=file.name;$('start').disabled=busy;$('duration').textContent='';error('');}
 function tab(which){const mic=which==='mic';$('filePane').hidden=mic;$('micPane').hidden=!mic;$('tabFile').classList.toggle('active',!mic);$('tabMic').classList.toggle('active',mic);$('tabFile').setAttribute('aria-selected',String(!mic));$('tabMic').setAttribute('aria-selected',String(mic));}
 $('tabFile').onclick=()=>tab('file');$('tabMic').onclick=()=>tab('mic');
@@ -186,18 +215,30 @@ $('start').onclick=async()=>{
   error('');$('result').value='';$('copy').disabled=true;$('download').disabled=true;
   setBusy(true);status('ファイルを送信しています',0);
   try{
-    const data=new FormData();data.append('audio',selectedFile,selectedFile.name);data.append('language',$('language').value);
+    validateClear();
+    clearCancelRequested=false;
+    const useClear=$('asrNoiseReduction').checked && $('asrNoiseModel').value==='clear';
+    let upload=selectedFile;
+    if(useClear){
+      const m=await import('/static/clear-integration.js');
+      upload=await m.enhanceFileWithClear(
+        selectedFile, (msg,pct)=>status(msg,pct),
+        ()=>clearCancelRequested
+      );
+    }
+    if(clearCancelRequested) throw Error('処理を中止しました');
+    const data=new FormData();data.append('audio',upload,upload.name);data.append('language',$('language').value);
     data.append('filler',String($('asrFiller').checked));
     data.append('verbatim',String($('asrVerbatim').checked));
     data.append('digits',String($('asrDigits').checked));
     data.append('final_pass',String($('asrFinalPass').checked));
     data.append('vocabulary',$('asrVocabulary').value);
-    data.append('noise_reduction',String($('asrNoiseReduction').checked));
+    data.append('noise_reduction',String($('asrNoiseReduction').checked && $('asrNoiseModel').value==='inworld'));
     const response=await request('/api/transcribe',{method:'POST',body:data});
     jobId=response.job_id;await poll();if(jobId)polling=setInterval(poll,900);
   }catch(e){error(e.message);setBusy(false);status('エラー',0);}
 };
-$('cancel').onclick=async()=>{if(jobId)try{await request('/api/jobs/'+jobId+'/cancel',{method:'POST'});$('cancel').disabled=true;}catch(e){error(e.message);}};
+$('cancel').onclick=async()=>{if(jobId)try{await request('/api/jobs/'+jobId+'/cancel',{method:'POST'});$('cancel').disabled=true;}catch(e){error(e.message);}else clearCancelRequested=true;};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('result').value);$('copy').textContent='コピーしました';setTimeout(()=>$('copy').textContent='テキストをコピー',1600);}catch(e){error('コピーに失敗しました: '+e.message);}};
 $('download').onclick=()=>{
  const blob=new Blob([$('result').value],{type:'text/plain;charset=utf-8'});
@@ -207,8 +248,11 @@ $('download').onclick=()=>{
 };
 fetch('/api/health').then(r=>r.json()).then(d=>{
   $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
-  if(!d.noise_reduction_available){
-    $('noiseReductionInfo').textContent='Inworldのモデルファイルが未配置です。ONを選択して開始するとエラーになります。設定方法はREADMEを確認してください。';
+  if(!d.noise_reduction_available && $('asrNoiseModel').value==='inworld')
+    $('noiseReductionInfo').textContent='Inworldモデルが未配置です。READMEを確認してください。';
+  if(!d.clear_available){
+    $('asrNoiseModel').querySelector('option[value="clear"]').disabled=true;
+    if($('asrNoiseModel').value==='clear')$('noiseReductionInfo').textContent='Clearモデルが未配置です。prepare_clear_runtime.pyを実行してください。';
   }
 }).catch(()=>$('device').textContent='ローカルサーバーに接続できません');
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/static/sw.js').catch(()=>{});
