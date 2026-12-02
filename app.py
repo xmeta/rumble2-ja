@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from asr_options import TranscriptionOptions
+from haas_engine import HaasEngine, HAAS_MODEL_ID
 from noise_preprocess import INFERENCE_LOCK, model_ready, reduce_file_chunk
 
 ROOT = Path(__file__).resolve().parent
@@ -148,6 +149,15 @@ class ModelEngine:
 
 
 engine = ModelEngine()
+haas_engine = HaasEngine(APP_HOME / "haas_model")
+
+
+def select_engine(options: TranscriptionOptions, language: str):
+    if options.model == "haas":
+        if language not in {"ja", "auto"}:
+            raise ValueError("Haasは日本語専用です")
+        return haas_engine
+    return engine
 
 
 def convert_to_wav(source: Path, destination: Path,
@@ -206,8 +216,9 @@ def run_job(job: Job) -> None:
         job.source.unlink(missing_ok=True)
         with wave.open(str(wav), "rb") as stream:
             job.chunks_total = len(split_ranges(stream.getnframes(), stream.getframerate()))
-        job.message, job.progress = "モデルを読み込んでいます（初回はダウンロード）", 5
-        engine.load()
+        job.message, job.progress = "モデルを読み込んでいます", 5
+        recognizer = select_engine(job.options, job.language)
+        recognizer.load()
         for i, audio in enumerate(iter_audio_chunks(wav)):
             if job.cancelled.is_set():
                 raise Cancelled()
@@ -218,7 +229,7 @@ def run_job(job: Job) -> None:
                 if job.cancelled.is_set():
                     raise Cancelled()
                 job.message = f"文字起こし中：{i+1}/{job.chunks_total} 区間"
-            phrase = engine.transcribe(audio, job.language, job.options)
+            phrase = recognizer.transcribe(audio, job.language, job.options)
             if phrase:
                 job.text += ("\n" if job.text else "") + phrase
             job.chunks_done = i + 1
@@ -264,9 +275,12 @@ def manifest():
 
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "model": MODEL_ID, "device": engine.device,
-            "model_loaded": engine.model is not None,
+def health(model: str = "rumble"):
+    selected = haas_engine if model == "haas" else engine
+    return {"ok": True, "model": HAAS_MODEL_ID if model == "haas" else MODEL_ID,
+            "device": selected.device,
+            "model_loaded": selected.model is not None,
+            "haas_available": haas_engine.available(),
             "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
             "clear_available": all((ROOT / "static" / "clear-assets" / f).is_file()
                                    for f in ("clear-studio.tflite", "ClearWeb.wasm", "clear-web.js")),
@@ -278,15 +292,16 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
                  filler: bool = Form(False), verbatim: bool = Form(True),
                  digits: bool = Form(True), vocabulary: str = Form(""),
                  final_pass: bool = Form(True),
-                 noise_reduction: bool = Form(False)):
+                 noise_reduction: bool = Form(False), model: str = Form("rumble")):
     if language not in LANGUAGES:
         raise HTTPException(400, "言語設定が不正です")
     try:
         options = TranscriptionOptions.parse(
             filler=filler, verbatim=verbatim, digits=digits,
             vocabulary=vocabulary, final_pass=final_pass,
-            noise_reduction=noise_reduction,
+            noise_reduction=noise_reduction, model=model,
         )
+        select_engine(options, language)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     filename = Path((audio.filename or "recording.webm").replace("\\", "/")).name[:120]
@@ -347,4 +362,4 @@ def cancel_job(job_id: str):
 
 # A single live capture session is mutually exclusive with queued file jobs.
 from live import install_live_routes
-install_live_routes(app, engine, jobs, jobs_lock, live_gate)
+install_live_routes(app, engine, jobs, jobs_lock, live_gate, select_engine=select_engine)

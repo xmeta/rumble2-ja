@@ -103,7 +103,7 @@ class RollingRecognizer:
         # Use a distinct two-beam search on the combined waveform, once per
         # multi-clip phrase. This may improve or worsen recognition: do not
         # claim a guaranteed quality gain. Ordinary partials use greedy ASR.
-        if self.options.final_pass and self.clip_count >= 2:
+        if self.options.final_pass and self.options.model != "haas" and self.clip_count >= 2:
             self.final_passes += 1
             try:
                 self._recognize(reason="final_pass", remaining=0)

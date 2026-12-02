@@ -38,19 +38,20 @@ EXCLUDED_OPTIONAL = [
 ]
 
 web_datas, web_binaries, web_hiddenimports = collect_all("webview")
+haas_datas, haas_binaries, haas_hiddenimports = collect_all("sherpa_onnx")
 
 a = Analysis(
     ["windows_main.py"],
     pathex=[str(Path.cwd())],
-    binaries=collect_dynamic_libs("torch") + web_binaries,
+    binaries=collect_dynamic_libs("torch") + web_binaries + haas_binaries,
     datas=[("static", "static")]
         + collect_data_files("transformers")
         + collect_data_files("silero_vad")
-        + web_datas,
+        + web_datas + haas_datas,
     hiddenimports=[
         "pythonnet",
         "uvicorn.protocols.websockets.websockets_impl",
-    ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports,
+    ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports + haas_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

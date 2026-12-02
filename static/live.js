@@ -151,7 +151,7 @@
     state = 'idle';
     finishingUi = false;
     setBusy(false);
-    $('language').disabled = false;
+    updateAsrModel();
     updateControls();
     if (failedMessage) {
       setLiveStatus('停止しました');
@@ -161,7 +161,7 @@
       setLiveStatus('ライブ認識が終了しました');
       status('文字起こし完了', 100);
     }
-    fetch('/api/health').then(response => response.json())
+    fetch(modelHealth()).then(response => response.json())
       .then(data => { if (data.model_loaded) $('device').textContent = '実行環境: ' + data.device; })
       .catch(() => {});
   }
@@ -308,7 +308,7 @@
         if (state !== 'starting') return;
         try {
           socket.send(JSON.stringify({
-            type:'start', language:$('language').value,
+            type:'start', language:$('language').value, model:$('asrModel').value,
             sample_rate:useClear ? 16000 : audioContext.sampleRate,
             filler:$('asrFiller').checked, verbatim:$('asrVerbatim').checked,
             digits:$('asrDigits').checked, final_pass:$('asrFinalPass').checked,

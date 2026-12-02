@@ -3,7 +3,7 @@
 ## 起動
 
 1. Windowsデスクトップの **Rumble 日本語文字起こし (Windows)** をダブルクリックします。
-2. または `D:\Codex\rumble2-ja-windows\dist_quality\RumbleJapanese\RumbleJapanese.exe` を直接実行します（ローリング再認識版）。
+2. または `D:\Codex\rumble2-ja-windows\dist_haas\RumbleJapanese\RumbleJapanese.exe` を直接実行します（Rumble/Haas切替対応版）。
 3. Windows標準のWebView2を利用した日本語ウィンドウが表示されます。
 4. 音声ファイルをドラッグ＆ドロップ、またはマイクで録音し、「文字起こしを開始」。
 5. **リアルタイム認識**：左側の「ライブ文字起こし」タブから「ライブ認識を開始」を押し、Windowsのマイク使用許可を与えます。話している間に、数秒単位で認識結果が追記されます。「終了して確定」を押すと、残りの音声も処理します。
@@ -263,3 +263,55 @@ Clearに必要なモデル／JS／WASMアセットは配布版の _internal/stat
 
 ノイズ除去によってCERが必ず改善する保証はありません。特に小声、短い助詞、
 背景の複数話者を含む音声をClearあり・なし・Inworldで比較してください。
+
+## Haas-ja-v1.0-dialogue（日本語会話向け）
+
+「文字起こしモデル」から Rumble-2-Flash または Haas-ja-v1.0-dialogue を選択できます。
+既定は従来のRumbleです。Haasは日本語専用で、Windows x64でCPU推論します。
+ファイル、録音、ライブ認識、既存のSilero VAD・ローリング再認識・Inworld/Clearの
+前処理に対応します。Rumble固有の専門用語ヒント、フィラー・表記制御、2ビーム確認は
+Haasでは使用しません（ローリング再認識自体は有効です）。
+
+DeNA公式の .nemo 版は Linux/NVIDIA GPU を必要とするため、Windowsでは
+mikasa0231による非公式の量子化ONNX変換（Apache-2.0）を採用しました。
+変換版は約481 MBで、特定のTDTデコーダ実装に依存するため、sherpa-onnx 2.0.1 と
+モデルリビジョンを固定します。公式版と全く同一の認識結果は保証されません。
+音声はローカルで処理し、モデル取得後はHaasの推論に通信は不要です。
+
+    .venv\Scripts\python.exe -m pip install sherpa-onnx==2.0.1
+    .venv\Scripts\python.exe fetch_haas_model.py
+
+配布版は既存のdist_isolatorを上書きせず、以下で別フォルダに作成します。
+
+    set RUMBLE_DIST_DIR=dist_haas
+    set RUMBLE_BUILD_DIR=build_haas
+    set RUMBLE_BUNDLE_ISOLATOR=1
+    set RUMBLE_BUNDLE_CLEAR=1
+    build_lean.cmd
+
+Haasモデル・LICENSE・NOTICEは haas_model/ に同梱します。
+Clearの利用条件は前節のとおりです。
+モデル提供元: https://huggingface.co/dena-ai/Haas-ja-v1.0-dialogue
+ONNX変換版: https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized
+
+### Windows実機検証（2026-12-02）
+
+Windows 11 x64の配布EXEで、Rumble・Haasそれぞれのファイル認識、
+ライブWebSocket、ローリング再認識、Inworld/Clearによるファイル・ライブ前処理を確認済みです。
+HaasはCPU ONNX、Rumbleは従来の実行設定です。日本語サンプル2.0625秒の
+認識結果はHaasが「今日はいい天気だ」、Rumbleが「今日はいい天気だ。」でした。
+ClearのライブUIはEdgeのファイル入力による仮想マイクで検証しました。
+物理マイクの権限や個別音源での精度は別途確認が必要です。
+全回帰テスト66件合格（非推奨API警告3件）。検証の再実行:
+
+```bat
+set PYTHONUTF8=1
+set RUMBLE_TEST_MODEL=haas
+.venv\Scripts\python.exe test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
+set RUMBLE_TEST_MODEL=rumble
+.venv\Scripts\python.exe test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
+.venv\Scripts\python.exe -m pytest tests -q
+```
+
+デスクトップショートカットの切替は `create_shortcut.py --variant haas`、
+旧版への復帰は `create_shortcut.py --variant isolator` です。

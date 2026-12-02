@@ -228,7 +228,7 @@ class LiveStream:
             self.finished.set()
 
 
-def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live_gate: dict) -> None:
+def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live_gate: dict, *, select_engine=None) -> None:
     """Attach the live socket with atomic mutual exclusion from file jobs."""
 
     @app.websocket("/api/live")
@@ -267,9 +267,10 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
                 raise LiveError("サンプルレートが不正です")
             try:
                 options = TranscriptionOptions.from_ws(start)
+                recognizer = select_engine(options, start["language"]) if select_engine else engine
             except ValueError as exc:
                 raise LiveError(str(exc)) from exc
-            session = LiveStream(sample_rate, start["language"], engine, emit, options)
+            session = LiveStream(sample_rate, start["language"], recognizer, emit, options)
             with jobs_lock:
                 if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
                     raise LiveError("他の音声認識を処理中です。完了後に再試行してください。")

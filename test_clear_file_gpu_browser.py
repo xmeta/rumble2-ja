@@ -11,6 +11,10 @@ with sync_playwright() as p:
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
     assert page.goto(os.environ.get('RUMBLE_TEST_BASE','http://127.0.0.1:18935'),wait_until='domcontentloaded',timeout=30000).ok
+    if os.environ.get('RUMBLE_TEST_MODEL') == 'haas':
+        page.locator('#asrModel').select_option('haas')
+        assert page.locator('#language').is_disabled()
+        assert page.locator('#asrFinalPass').is_disabled()
     page.locator('#asrNoiseReduction').check()
     page.locator('#asrNoiseModel').select_option('clear')
     page.locator('#asrClearAgreement').check()
@@ -25,5 +29,7 @@ with sync_playwright() as p:
     assert not error,error
     assert '今日は' in text and '天気' in text
     assert not errors,errors
+    if os.environ.get('RUMBLE_TEST_MODEL') == 'haas':
+        assert 'Haas ONNX' in page.locator('#device').inner_text()
     print('CLEAR_REAL_FILE_ASR_PASS',flush=True)
     browser.close()

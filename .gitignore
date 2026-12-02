@@ -24,3 +24,8 @@ dist_isolator/
 # Reproducibly generated licensed Clear browser assets (see prepare_clear_runtime.py).
 clear_runtime/node_modules/
 static/clear-assets/
+
+/haas_model/
+/dist_haas/
+/build_haas/
+/haas_exe_test_result.json

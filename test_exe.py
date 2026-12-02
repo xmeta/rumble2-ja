@@ -16,6 +16,8 @@ EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get(
     "RUMBLE_EXE_TEST_PATH", str(ROOT / "dist" / "RumbleJapanese" / "RumbleJapanese.exe")
 ))
 WAV = ROOT / "testdata" / "short-ja.wav"
+MODEL = os.environ.get("RUMBLE_TEST_MODEL", "rumble")
+assert MODEL in {"rumble", "haas"}
 
 
 def main():
@@ -53,10 +55,13 @@ def main():
             raise RuntimeError("Failed to find running HTTP API from EXE")
         base = f"http://127.0.0.1:{port}"
         print("EXE_API_OK", base, flush=True)
+        if MODEL == "haas":
+            health = requests.get(base + "/api/health?model=haas", timeout=5).json()
+            assert health["haas_available"] and health["model"] == "dena-ai/Haas-ja-v1.0-dialogue", health
         with WAV.open("rb") as file:
             response = requests.post(
                 base + "/api/transcribe",
-                data={"language": "ja"},
+                data={"language": "ja", "model": MODEL},
                 files={"audio": ("short-ja.wav", file, "audio/wav")},
                 timeout=25,
             )
@@ -75,6 +80,9 @@ def main():
         if "今日は" not in text or "天気" not in text:
             raise RuntimeError(f"Unexpected transcription: {text}")
         print("EXE_JAPANESE_ASR_OK", repr(text), flush=True)
+        health = requests.get(base + "/api/health?model=" + MODEL, timeout=5).json()
+        assert health["model_loaded"], health
+        print("EXE_MODEL_DEVICE", health["model"], health["device"], flush=True)
         # Verify that the packaged EXE also serves the microphone WebSocket,
         # using the same real GPU model rather than a mocked recognizer.
         import wave
@@ -84,7 +92,7 @@ def main():
             pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
         with connect(f"ws://127.0.0.1:{port}/api/live",
                      origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
-            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,
+            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,"model":MODEL,
                                 "filler":True,"vocabulary":"Rumble, Silero VAD",
                                 "final_pass":True}))
             for pos in range(0, len(pcm), 4096):
@@ -111,7 +119,7 @@ def main():
         repeated = np.concatenate((pcm, np.zeros(16000, dtype=np.float32), pcm))
         with connect(f"ws://127.0.0.1:{port}/api/live",
                      origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
-            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,
+            ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,"model":MODEL,
                                 "filler":True,"vocabulary":"Rumble, Silero VAD",
                                 "final_pass":True}))
             for pos in range(0,len(repeated),4096):
@@ -129,8 +137,8 @@ def main():
             raise RuntimeError("EXE rolling correction did not occur: " + str(revisions))
         if not final or "今日は" not in final[-1]["text"]:
             raise RuntimeError("EXE rolling final text missing: " + str(revisions))
-        if not any(e.get("pass") == "final_pass" for e in drafts):
-            raise RuntimeError("EXE missing beam-search verification pass: " + str(revisions))
+        if any(e.get("pass") == "final_pass" for e in drafts) != (MODEL == "rumble"):
+            raise RuntimeError("Unexpected beam-search verification behavior: " + str(revisions))
         print("EXE_ROLLING_RECOGNITION_OK",
               len(drafts), "partials", len(final), "commits",flush=True)
         if "--check-clear" in sys.argv[2:]:
@@ -154,7 +162,7 @@ def main():
                     raise RuntimeError("Inworld weight not bundled: " + required)
             with WAV.open("rb") as file:
                 r = requests.post(base + "/api/transcribe",
-                    data={"language":"ja","noise_reduction":"true","filler":"true"},
+                    data={"language":"ja","model":MODEL,"noise_reduction":"true","filler":"true"},
                     files={"audio":("short-ja.wav",file,"audio/wav")},timeout=20)
             r.raise_for_status()
             noise_job = r.json()["job_id"]
@@ -170,7 +178,7 @@ def main():
             pcm48 = resample_poly(pcm,3,1).astype(np.float32)
             with connect(f"ws://127.0.0.1:{port}/api/live",
                          origin=f"http://127.0.0.1:{port}",open_timeout=20) as ws:
-                ws.send(json.dumps({"type":"start","language":"ja","sample_rate":48000,
+                ws.send(json.dumps({"type":"start","language":"ja","sample_rate":48000,"model":MODEL,
                                     "noise_reduction":True,"final_pass":False}))
                 for pos in range(0,len(pcm48),4096):
                     ws.send(pcm48[pos:pos+4096].astype("<f4").tobytes())
@@ -192,7 +200,8 @@ def main():
             print("EXE_INWORLD_LIVE_OK",repr(" ".join(noise_commits)),flush=True)
             noise_tested = True
         print("EXE_ELAPSED", round(time.monotonic()-start, 2), flush=True)
-        return {"passed": True, "tested_exe": str(EXE.resolve()), "text": text, "live_passed": True, "live_text": live_text,
+        return {"passed": True, "model": MODEL, "device": health["device"], "tested_exe": str(EXE.resolve()), "text": text, "live_passed": True, "live_text": live_text,
+                "clear_tested": "--check-clear" in sys.argv[2:],
                 "rolling_passed": True, "noise_tested": noise_tested, "port": port, "elapsed_seconds": round(time.monotonic() - start, 2)}
     finally:
         p.terminate()
@@ -204,4 +213,5 @@ def main():
 
 if __name__ == "__main__":
     result = main()
-    (ROOT / "exe_test_result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    output = "haas_exe_test_result.json" if MODEL == "haas" else "exe_test_result.json"
+    (ROOT / output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

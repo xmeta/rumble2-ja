@@ -13,10 +13,10 @@ import win32com.client
 
 ROOT = Path(r"D:\Codex\rumble2-ja-windows")
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--variant", choices=("isolator", "quality", "rolling", "optimized", "full"), default="isolator")
+parser.add_argument("--variant", choices=("haas", "isolator", "quality", "rolling", "optimized", "full"), default="isolator")
 args = parser.parse_args()
 
-folder = {"isolator":"dist_isolator", "quality":"dist_quality", "rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
+folder = {"haas":"dist_haas", "isolator":"dist_isolator", "quality":"dist_quality", "rolling":"dist_rolling", "optimized":"dist_lean", "full":"dist"}[args.variant]
 home = ROOT / folder / "RumbleJapanese"
 exe = home / "RumbleJapanese.exe"
 if not exe.is_file():

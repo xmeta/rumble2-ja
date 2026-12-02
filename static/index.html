@@ -82,6 +82,9 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
   <div class="muted" id="liveDetails">Silero VADの区間を最大12秒・5区間で再認識し、暫定テキストを更新します。</div>
 </div>
 </div>
+<label for="asrModel" class="label">文字起こしモデル</label>
+<select id="asrModel"><option value="rumble" selected>Rumble-2-Flash（多言語・GPU対応）</option><option value="haas">Haas-ja-v1.0-dialogue（日本語会話・CPU）</option></select>
+<div class="asr-help" id="asrModelInfo">Rumbleの認識設定を利用できます。</div>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
 <p class="muted">通常は「日本語」を選ぶと誤認識を抑えやすくなります。</p>
 <div class="asr-settings" id="noiseReductionPanel">
@@ -116,7 +119,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
   <div class="asr-help">音声に含まれる可能性のある語句をカンマで区切って入力します。ヒントが誤った単語を誘導する場合もあります。録音開始時の設定が使用されます。</div>
 </details>
 <button id="start" class="btn primary start" disabled type="button">文字起こしを開始</button>
-<p class="small" style="margin-top:12px">モデルはWindows版に同梱済みです。ライブ入力はローカルで処理されます。</p>
+<p class="small" style="margin-top:12px">モデルはローカルで動作します。Haasは量子化ONNX版です。</p>
 </section>
 <section class="panel" aria-label="文字起こし結果">
 <div class="panelhead"><h3>2. 文字起こし結果</h3><span class="small" id="duration"></span></div>
@@ -132,7 +135,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 </section>
 </div>
 </main>
-<footer>Rumble-2-Flash by Reson8（Apache-2.0）を利用した非公式ローカルアプリ。録音や音声は外部APIへ送信されません。Clear選択時のみSDKがライセンス確認の通信を行います。
+<footer>Rumble-2-Flash by Reson8 / Haas-ja-v1.0-dialogue by DeNA・Third Intelligence（Apache-2.0、非公式ONNX変換: mikasa0231）を利用した非公式ローカルアプリ。録音や音声は外部APIへ送信されません。Clear選択時のみSDKがライセンス確認の通信を行います。
 <a href="https://desertant.com" target="_blank" rel="noopener noreferrer">Powered by Desert Ant Labs</a>。</footer>
 <script>
 'use strict';
@@ -156,7 +159,23 @@ $('asrNoiseModel').addEventListener('change',noiseSettings);
 noiseSettings();
 function error(msg){$('error').textContent=msg||'';}
 function status(msg, pct){$('statusText').textContent=msg;$('progressValue').textContent=pct+'%';$('bar').style.width=pct+'%';}
-function setBusy(v){busy=v;$('asrNoiseReduction').disabled=v;$('asrNoiseModel').disabled=v;$('asrClearAgreement').disabled=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;$('language').disabled=v;}
+function updateAsrModel(){
+  const haas=$('asrModel').value==='haas';
+  if(haas)$('language').value='ja';
+  $('language').disabled=busy||haas;
+  for(const id of ['asrFiller','asrVerbatim','asrDigits','asrFinalPass','asrVocabulary'])$(id).disabled=busy||haas;
+  $('asrModelInfo').textContent=haas?'日本語専用・CPU推論。Rumble専用の詳細設定は適用されません。':'Rumbleの認識設定を利用できます。';
+}
+function modelHealth(){return '/api/health?model='+encodeURIComponent($('asrModel').value);}
+$('asrModel').addEventListener('change',()=>{
+  updateAsrModel();
+  fetch(modelHealth()).then(r=>r.json()).then(d=>{
+    if($('asrModel').value==='haas'&&!d.haas_available)$('asrModelInfo').textContent='Haasモデルが未配置です。fetch_haas_model.py を実行してください。';
+    $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
+  }).catch(()=>{});
+});
+updateAsrModel();
+function setBusy(v){busy=v;$('asrModel').disabled=v;$('asrNoiseReduction').disabled=v;$('asrNoiseModel').disabled=v;$('asrClearAgreement').disabled=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;updateAsrModel();}
 function chooseFile(file){if(!file)return;selectedFile=file;$('fileName').textContent=file.name;$('start').disabled=busy;$('duration').textContent='';error('');}
 function tab(which){const mic=which==='mic';$('filePane').hidden=mic;$('micPane').hidden=!mic;$('tabFile').classList.toggle('active',!mic);$('tabMic').classList.toggle('active',mic);$('tabFile').setAttribute('aria-selected',String(!mic));$('tabMic').setAttribute('aria-selected',String(mic));}
 $('tabFile').onclick=()=>tab('file');$('tabMic').onclick=()=>tab('mic');
@@ -206,7 +225,7 @@ async function poll(){
       if(info.state==='cancelled')error('処理を中止しました。');
       $('copy').disabled=!$('result').value;$('download').disabled=!$('result').value;
       jobId=null;
-      fetch('/api/health').then(r=>r.json()).then(d=>{if(d.model_loaded)$('device').textContent='実行環境: '+d.device;}).catch(()=>{});
+      fetch(modelHealth()).then(r=>r.json()).then(d=>{if(d.model_loaded)$('device').textContent='実行環境: '+d.device;}).catch(()=>{});
     }
   }catch(e){clearInterval(polling);polling=null;setBusy(false);error('状態の確認に失敗しました: '+e.message);}
 }
@@ -227,7 +246,7 @@ $('start').onclick=async()=>{
       );
     }
     if(clearCancelRequested) throw Error('処理を中止しました');
-    const data=new FormData();data.append('audio',upload,upload.name);data.append('language',$('language').value);
+    const data=new FormData();data.append('audio',upload,upload.name);data.append('language',$('language').value);data.append('model',$('asrModel').value);
     data.append('filler',String($('asrFiller').checked));
     data.append('verbatim',String($('asrVerbatim').checked));
     data.append('digits',String($('asrDigits').checked));
@@ -246,7 +265,7 @@ $('download').onclick=()=>{
  link.href=url;link.download=(selectedFile?.name||'recording').replace(/\.[^.]+$/,'')+'.txt';
  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
-fetch('/api/health').then(r=>r.json()).then(d=>{
+fetch(modelHealth()).then(r=>r.json()).then(d=>{
   $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
   if(!d.noise_reduction_available && $('asrNoiseModel').value==='inworld')
     $('noiseReductionInfo').textContent='Inworldモデルが未配置です。READMEを確認してください。';

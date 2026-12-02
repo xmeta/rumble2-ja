@@ -21,6 +21,9 @@ with sync_playwright() as playwright:
     page.on("console",lambda m: print("JS_CONSOLE",m.type,m.text[:180],flush=True) if m.type=="error" else None)
     resp=page.goto(URL,wait_until="networkidle",timeout=20000)
     print("HTTP",resp.status,flush=True)
+    if os.environ.get('RUMBLE_TEST_MODEL') == 'haas':
+        page.locator('#asrModel').select_option('haas')
+        assert page.locator('#language').is_disabled()
     page.locator("#tabLive").click()
     assert page.locator("#livePane").is_visible()
     page.locator("#asrNoiseReduction").check()
@@ -58,6 +61,10 @@ with sync_playwright() as playwright:
     assert "今日は" in page.locator("#result").input_value()
     assert not page.locator("#error").inner_text(),page.locator("#error").inner_text()
     assert not errs,errs
+    if os.environ.get('RUMBLE_TEST_MODEL') == 'haas':
+        assert page.locator('#language').is_disabled()
+        assert page.locator('#asrModel').is_enabled()
+        assert 'Haas ONNX' in page.locator('#device').inner_text()
     assert page.locator("#statusText").inner_text() == "文字起こし完了"
     print("BROWSER_CLEAR_LIVE_MIC_PASS",flush=True)
     browser.close()
