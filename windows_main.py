@@ -28,24 +28,31 @@ def show_error(message: str) -> None:
     import ctypes
     ctypes.windll.user32.MessageBoxW(None, message, "Rumble 日本語文字起こし", 0x10)
 
-def reserve_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+def bind_local_socket() -> tuple[socket.socket, int]:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
         sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+        sock.listen(128)
+        return sock, sock.getsockname()[1]
+    except Exception:
+        sock.close()
+        raise
 
 def main() -> None:
     multiprocessing.freeze_support()
     try:
         import uvicorn
-        from app import app
+        from app import app, cleanup_stale_temp_dirs
         import webview
 
-        port = reserve_port()
+        cleanup_stale_temp_dirs()
+        sock, port = bind_local_socket()
+        app.state.allowed_port = port
         url = f"http://127.0.0.1:{port}"
         config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning")
         server = uvicorn.Server(config)
         server.install_signal_handlers = lambda: None
-        task = threading.Thread(target=server.run, name="rumble-api", daemon=True)
+        task = threading.Thread(target=lambda: server.run(sockets=[sock]), name="rumble-api", daemon=True)
         task.start()
         for _ in range(200):
             if server.started:
@@ -69,6 +76,10 @@ def main() -> None:
         finally:
             server.should_exit = True
             task.join(timeout=5)
+            try:
+                sock.close()
+            except OSError:
+                pass
     except Exception:
         details = traceback.format_exc()
         log_dir = Path(os.getenv("LOCALAPPDATA", str(HOME))) / "RumbleJapanese"

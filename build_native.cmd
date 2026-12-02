@@ -1,11 +1,13 @@
 @echo off
 setlocal
 chcp 65001 >nul
-cd /d D:\Codex\rumble2-ja-windows
+set "REPO_ROOT=%~dp0"
+if "%REPO_ROOT:~-1%"=="\" set "REPO_ROOT=%REPO_ROOT:~0,-1%"
+cd /d "%REPO_ROOT%"
 if not exist _tmp mkdir _tmp
-set "TEMP=D:\Codex\rumble2-ja-windows\_tmp"
-set "TMP=D:\Codex\rumble2-ja-windows\_tmp"
-set "PIP_CACHE_DIR=D:\Codex\rumble2-ja-windows\_tmp\pip"
+set "TEMP=%REPO_ROOT%\_tmp"
+set "TMP=%REPO_ROOT%\_tmp"
+set "PIP_CACHE_DIR=%REPO_ROOT%\_tmp\pip"
 set "PYTHONUTF8=1"
 call .venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --noupx --name RumbleJapanese --add-data "static;static" --collect-submodules "transformers.models.qwen3_asr" --collect-data "transformers" --collect-data "silero_vad" --collect-all "webview" --collect-all "sherpa_onnx" --collect-binaries "torch" --hidden-import "pythonnet" --hidden-import "uvicorn.protocols.websockets.websockets_impl" windows_main.py
 if errorlevel 1 exit /b 1
@@ -22,5 +24,5 @@ if exist haas_model\encoder.quantized.onnx (
     )
 )
 echo.
-echo BUILD_OK D:\Codex\rumble2-ja-windows\dist\RumbleJapanese\RumbleJapanese.exe
+echo BUILD_OK %REPO_ROOT%\dist\RumbleJapanese\RumbleJapanese.exe
 endlocal

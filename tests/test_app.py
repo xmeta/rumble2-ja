@@ -89,3 +89,80 @@ def test_file_noise_toggle_uses_48k_then_16k(monkeypatch, tmp_path):
     assert job.state=="done",job.error
     assert job.text=="こんにちは。"
     assert calls==["convert_48k","isolator","asr"]
+
+
+def test_security_headers_and_host_origin_checks():
+    import app as server
+
+    client = TestClient(server.app)
+    res = client.get("/")
+    assert res.status_code == 200
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert res.headers.get("x-frame-options") == "DENY"
+    assert res.headers.get("referrer-policy") == "no-referrer"
+    assert "default-src 'self'" in res.headers.get("content-security-policy", "")
+
+    assert client.get("/api/health", headers={"host": "example.com:18765"}).status_code == 403
+    assert client.post(
+        "/api/transcribe",
+        headers={"origin": "https://example.com"},
+        data={"language": "ja"},
+        files={"audio": ("a.wav", b"1234", "audio/wav")},
+    ).status_code == 403
+    assert client.post(
+        "/api/transcribe",
+        headers={"sec-fetch-site": "cross-site"},
+        data={"language": "ja"},
+        files={"audio": ("a.wav", b"1234", "audio/wav")},
+    ).status_code == 403
+
+    prev = server.app.state.allowed_port
+    server.app.state.allowed_port = 18765
+    try:
+        assert client.get("/api/health", headers={"host": "127.0.0.1:18765"}).status_code == 200
+        assert client.get("/api/health", headers={"host": "127.0.0.1:9999"}).status_code == 403
+        assert client.post(
+            "/api/transcribe",
+            headers={"host": "127.0.0.1:18765", "origin": "http://127.0.0.1:3000"},
+            data={"language": "ja"},
+            files={"audio": ("a.wav", b"1234", "audio/wav")},
+        ).status_code == 403
+    finally:
+        server.app.state.allowed_port = prev
+
+
+def test_ffmpeg_protocol_whitelist_and_queue_guard(monkeypatch, tmp_path):
+    import subprocess
+    import app as server
+
+    captured = {}
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=360):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 1, "", "internal/path/source.wav: error")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    try:
+        server.convert_to_wav(tmp_path / "source.wav", tmp_path / "out.wav")
+        raise AssertionError("Expected ValueError")
+    except ValueError as exc:
+        assert "internal/path" not in str(exc)
+
+    cmd = captured["cmd"]
+    idx = cmd.index("-protocol_whitelist")
+    assert cmd[idx + 1] == "file"
+    assert idx < cmd.index("-i")
+
+    client = TestClient(server.app)
+    with server.jobs_lock:
+        prev = server.in_flight_uploads
+        server.in_flight_uploads = server.MAX_QUEUE
+    try:
+        assert client.post(
+            "/api/transcribe",
+            data={"language": "ja"},
+            files={"audio": ("a.wav", b"1234", "audio/wav")},
+        ).status_code == 429
+    finally:
+        with server.jobs_lock:
+            server.in_flight_uploads = prev

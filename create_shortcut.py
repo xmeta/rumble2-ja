@@ -11,7 +11,7 @@ from pathlib import Path
 
 import win32com.client
 
-ROOT = Path(r"D:\Codex\rumble2-ja-windows")
+ROOT = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--variant", choices=("haas", "isolator", "quality", "rolling", "optimized", "full"), default="isolator")
 args = parser.parse_args()

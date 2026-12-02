@@ -1,11 +1,13 @@
 @echo off
 setlocal
 chcp 65001 >nul
-cd /d D:\Codex\rumble2-ja-windows
+set "REPO_ROOT=%~dp0"
+if "%REPO_ROOT:~-1%"=="\" set "REPO_ROOT=%REPO_ROOT:~0,-1%"
+cd /d "%REPO_ROOT%"
 if not exist _tmp mkdir _tmp
-set "TEMP=D:\Codex\rumble2-ja-windows\_tmp"
-set "TMP=D:\Codex\rumble2-ja-windows\_tmp"
-set "PIP_CACHE_DIR=D:\Codex\rumble2-ja-windows\_tmp\pip"
+set "TEMP=%REPO_ROOT%\_tmp"
+set "TMP=%REPO_ROOT%\_tmp"
+set "PIP_CACHE_DIR=%REPO_ROOT%\_tmp\pip"
 set "PYTHONUTF8=1"
 
 rem Build into a separate directory, so the last proven app stays available.
