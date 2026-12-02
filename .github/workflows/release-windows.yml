@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag pointing to the selected ref (e.g. v0.1.0)"
+        description: "Existing release tag to build (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
       bundle_models:
@@ -53,14 +53,6 @@ jobs:
           }
           Get-PSDrive C
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
       - name: Resolve release parameters
         id: meta
         shell: pwsh
@@ -89,6 +81,11 @@ jobs:
           "bundle_clear=$clear" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', steps.meta.outputs.tag) || github.sha }}
+
       - name: Verify existing release tag before building
         shell: pwsh
         env:
@@ -96,18 +93,25 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $tagRef = "refs/tags/$tag"
-          git fetch --no-tags origin "${tagRef}:${tagRef}"
+          # Fetch into FETCH_HEAD, not a local tag ref: checkout may have
+          # materialized an annotated tag as a lightweight tag in a shallow clone.
+          git fetch --no-tags origin "$tagRef"
           if ($LASTEXITCODE -ne 0) {
             throw "Release tag $tag must already exist on GitHub. Create and push it from an authorized account, or select an existing tag when running this workflow."
           }
-          $tagCommit = git rev-parse --verify "$tagRef^{commit}"
+          $tagCommit = git rev-parse --verify "FETCH_HEAD^{commit}"
           if ($LASTEXITCODE -ne 0) { throw "Cannot resolve release tag $tag to a commit" }
           $buildCommit = git rev-parse --verify HEAD
           if ($LASTEXITCODE -ne 0) { throw "Cannot resolve build commit" }
           if ($tagCommit -ne $buildCommit) {
-            throw "Release tag $tag points to $tagCommit, but this workflow checked out $buildCommit. Run the workflow from the tag itself."
+            throw "Release tag $tag points to $tagCommit, but this workflow checked out $buildCommit. Retry using the current tag."
           }
           Write-Host "Verified release tag $tag at $buildCommit"
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
 
       - name: Create venv and install Python dependencies
         shell: pwsh
