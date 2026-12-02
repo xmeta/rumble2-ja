@@ -1,9 +1,10 @@
 """Exercise live microphone UI using Edge's synthetic microphone audio."""
+from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
 URL="http://127.0.0.1:18935"
 EDGE=r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-FAKE_WAV=r"D:\Codex\rumble2-ja-windows\testdata\short-ja.wav"
+FAKE_WAV=str(Path(__file__).resolve().parent / "testdata" / "short-ja.wav")
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(
         executable_path=EDGE,

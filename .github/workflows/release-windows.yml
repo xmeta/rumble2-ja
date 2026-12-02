@@ -1,0 +1,222 @@
+name: Release Windows App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+      bundle_haas:
+        description: "Bundle Haas-ja-v1.0-dialogue ONNX model"
+        type: boolean
+        default: true
+      bundle_isolator:
+        description: "Bundle Inworld Voice Isolator models (Apache-2.0)"
+        type: boolean
+        default: true
+      bundle_clear:
+        description: "Bundle Clear SDK (requires Desert Ant Labs Source-Available License acceptance)"
+        type: boolean
+        default: false
+      draft:
+        description: "Create as draft release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PIP_NO_CACHE_DIR: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+
+    steps:
+      - name: Free disk space on runner
+        shell: pwsh
+        run: |
+          $paths = @(
+            "C:\Android",
+            "C:\ProgramData\Chocolatey\lib",
+            "C:\ghcup",
+            "C:\msys64",
+            "C:\SeleniumWebDrivers"
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
+            }
+          }
+          Get-PSDrive C
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Resolve release parameters
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+            $haas = "${{ inputs.bundle_haas }}"
+            $isolator = "${{ inputs.bundle_isolator }}"
+            $clear = "${{ inputs.bundle_clear }}"
+            $draft = "${{ inputs.draft }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $haas = "true"
+            $isolator = "true"
+            $clear = "false"
+            $draft = "false"
+          }
+          if ($tag -notmatch '^v[0-9A-Za-z._-]+$') {
+            throw "Invalid tag format: $tag"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "bundle_haas=$haas" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "bundle_isolator=$isolator" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "bundle_clear=$clear" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Create venv and install Python dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+          .\.venv\Scripts\python.exe -m pip install `
+            fastapi "uvicorn[standard]" websockets python-multipart `
+            numpy scipy pydantic transformers safetensors sentencepiece `
+            huggingface_hub pywebview pythonnet pyinstaller pytest httpx `
+            silero-vad==6.2.1
+          if ("${{ steps.meta.outputs.bundle_haas }}" -eq "true") {
+            .\.venv\Scripts\python.exe -m pip install sherpa-onnx==2.0.1
+          }
+          if ("${{ steps.meta.outputs.bundle_isolator }}" -eq "true") {
+            .\.venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
+          }
+
+      - name: Download FFmpeg (LGPL win64)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath _ffmpeg_tmp -Force
+          $ffmpegExe = Get-ChildItem -Path _ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
+          Copy-Item $ffmpegExe.FullName -Destination .\ffmpeg.exe -Force
+          $licenseFile = Get-ChildItem -Path _ffmpeg_tmp -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          if ($licenseFile) {
+            Copy-Item $licenseFile.FullName -Destination .\FFMPEG_LICENSE.txt -Force
+          }
+          Remove-Item -Recurse -Force ffmpeg.zip, _ffmpeg_tmp
+
+      - name: Download bundled models
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Reson8/Rumble-2-Flash', local_dir='model')"
+          if ("${{ steps.meta.outputs.bundle_haas }}" -eq "true") {
+            .\.venv\Scripts\python.exe fetch_haas_model.py
+          }
+          if ("${{ steps.meta.outputs.bundle_isolator }}" -eq "true") {
+            .\.venv\Scripts\python.exe fetch_voice_models.py
+          }
+          if ("${{ steps.meta.outputs.bundle_clear }}" -eq "true") {
+            .\.venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
+          }
+          Get-PSDrive C
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m pytest tests -q
+
+      - name: Build lean Windows executable
+        shell: cmd
+        env:
+          RUMBLE_DIST_DIR: dist_release
+          RUMBLE_BUILD_DIR: build_release
+          RUMBLE_BUNDLE_ISOLATOR: ${{ steps.meta.outputs.bundle_isolator == 'true' && '1' || '0' }}
+          RUMBLE_BUNDLE_CLEAR: ${{ steps.meta.outputs.bundle_clear == 'true' && '1' || '0' }}
+        run: |
+          call build_lean.cmd
+          if exist FFMPEG_LICENSE.txt copy /y FFMPEG_LICENSE.txt dist_release\RumbleJapanese\FFMPEG_LICENSE.txt >nul
+          copy /y README_WINDOWS.md dist_release\RumbleJapanese\README_WINDOWS.md >nul
+
+      - name: Reclaim disk space before packaging
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build_release, .venv, _tmp, model, haas_model, voice_models, ffmpeg.exe
+          Get-PSDrive C
+
+      - name: Package split archives (< 2GB per file) and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release_assets -Force | Out-Null
+          $baseName = "RumbleJapanese-${{ steps.meta.outputs.tag }}-win64.7z"
+          7z a -t7z -mx=5 -v1800m "release_assets\$baseName" "dist_release\RumbleJapanese"
+          Get-ChildItem release_assets | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Out-File -FilePath "release_assets\SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem release_assets | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $files = (Get-ChildItem release_assets | ForEach-Object { $_.FullName })
+          $notes = @"
+          ## Rumble 日本語文字起こし Windows版 ($tag)
+
+          Windows 11 x64 向けローカル音声文字起こしアプリ（PyInstallerビルド・CUDA 12.8対応）です。
+
+          ### インストール・起動方法
+          1. すべての分割アーカイブ（`*.7z.001`, `*.7z.002`, ...）を同じフォルダーにダウンロードします。
+          2. [7-Zip](https://www.7-zip.org/) で `.7z.001` を展開します。
+          3. 展開された `RumbleJapanese\RumbleJapanese.exe` をダブルクリックして起動します（`_internal` や `model` 等と同じフォルダー構成を維持してください）。
+
+          ### 同梱構成
+          - Rumble-2-Flash (Apache-2.0) + Silero VAD 6.2.1 (MIT)
+          - FFmpeg win64 LGPL ビルド
+          - Haas-ja-v1.0-dialogue ONNX: ${{ steps.meta.outputs.bundle_haas }}
+          - Inworld Voice Isolator: ${{ steps.meta.outputs.bundle_isolator }}
+          - Clear SDK: ${{ steps.meta.outputs.bundle_clear }}
+
+          整合性確認用の `SHA256SUMS.txt` も添付しています。
+          "@
+          $notes | Out-File -FilePath release_notes.md -Encoding utf8
+
+          $exists = $false
+          try {
+            gh release view $tag | Out-Null
+            $exists = $true
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag @files --clobber
+            gh release edit $tag --notes-file release_notes.md
+          } else {
+            $args = @("release", "create", $tag) + $files + @("--title", "Rumble Japanese $tag (Windows x64)", "--notes-file", "release_notes.md")
+            if ("${{ steps.meta.outputs.draft }}" -eq "true") {
+              $args += "--draft"
+            }
+            & gh @args
+          }

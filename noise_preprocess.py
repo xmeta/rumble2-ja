@@ -9,6 +9,8 @@ avoid overlapping CUDA launches on the RTX 2070 SUPER (8 GB).
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import threading
 from pathlib import Path
@@ -28,8 +30,26 @@ MODEL_SHA256 = {
     "offline": "647335a6aeb4dc706b895532c209d51e0e84a4849d17b339f00d4392a050ae53",
     "streaming": "76598f05523c0669e76562a8b2f31c9d395fca316e80c907ee11775e7497ae0f",
 }
+logger = logging.getLogger("rumble.noise")
 LOAD_LOCK = threading.RLock()
 _MODELS: dict[tuple[str, str], object] = {}
+
+
+def verify_model_checksum(path: Path, mode: str) -> None:
+    expected = MODEL_SHA256.get(mode)
+    if not expected:
+        raise ValueError("ノイズ除去モデルの種類が不正です")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(2 * 1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected:
+        logger.error("Inworld model SHA-256 mismatch for %s (%s): %s != %s", mode, path, actual, expected)
+        raise NoiseReductionError(
+            f"Inworld Voice Isolatorの{mode}モデルの整合性検証（SHA-256）に失敗しました。"
+            "モデルファイルを再取得してください。"
+        )
 
 
 class NoiseReductionError(RuntimeError):
@@ -81,8 +101,9 @@ def _load(mode: str, device: str | None = None):
         raise ValueError("ノイズ除去モデルの種類が不正です")
     path = model_directory() / MODEL_NAMES[mode]
     if not path.is_file():
+        logger.warning("Inworld model file missing: %s", path)
         raise NoiseReductionError(
-            f"Inworld Voice Isolatorの{mode}モデルが見つかりません（{path}）。"
+            f"Inworld Voice Isolatorの{mode}モデルが見つかりません（{path.name}）。"
             "ONにするにはモデルファイルをインストールしてください。"
         )
     try:
@@ -103,6 +124,7 @@ def _load(mode: str, device: str | None = None):
     with LOAD_LOCK, INFERENCE_LOCK:
         if key in _MODELS:
             return _MODELS[key]
+        verify_model_checksum(path, mode)
         try:
             model = voice_isolation.VoiceIsolator(
                 str(path), device=preferred, precision="fp32", mode=mode,

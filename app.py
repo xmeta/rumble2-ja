@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Iterator
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from urllib.parse import urlparse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from asr_options import TranscriptionOptions
@@ -76,6 +77,7 @@ class Job:
 
 jobs: dict[str, Job] = {}
 jobs_lock = threading.Lock()
+in_flight_uploads = 0
 live_gate = {"active": False}
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rumble")
 model_lock = threading.Lock()
@@ -165,6 +167,7 @@ def convert_to_wav(source: Path, destination: Path,
     """Decode with ffmpeg into a standardized WAV; no shell invocation."""
     cmd = [
         os.environ.get("RUMBLE_FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-protocol_whitelist", "file",
         "-i", str(source), "-vn", "-ac", "1", "-ar", str(sample_rate),
         "-c:a", "pcm_s16le", str(destination),
     ]
@@ -173,7 +176,9 @@ def convert_to_wav(source: Path, destination: Path,
     except subprocess.TimeoutExpired as exc:
         raise ValueError("音声変換がタイムアウトしました") from exc
     if completed.returncode != 0 or not destination.is_file():
-        raise ValueError("対応していない音声ファイル、または破損したファイルです: " + completed.stderr[-240:])
+        if completed.stderr:
+            logger.warning("ffmpeg conversion failed: %s", completed.stderr[-500:].strip())
+        raise ValueError("対応していない音声ファイル、または破損したファイルです")
     with wave.open(str(destination), "rb") as stream:
         sample_rate = stream.getframerate()
         duration = stream.getnframes() / sample_rate
@@ -255,7 +260,82 @@ def cleanup_jobs() -> None:
             jobs.pop(key, None)
 
 
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "testserver"}
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* https://*.desertant.com; "
+    "worker-src 'self' blob:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def is_allowed_host(host_header: str | None, allowed_port: int | None = None) -> bool:
+    if not host_header:
+        return False
+    parsed = urlparse("http://" + host_header.strip())
+    if parsed.hostname not in ALLOWED_HOSTS:
+        return False
+    if allowed_port is not None and parsed.port != allowed_port:
+        return False
+    return True
+
+
+def is_allowed_origin(origin_header: str | None, allowed_port: int | None = None) -> bool:
+    if not origin_header:
+        return True
+    parsed = urlparse(origin_header.strip())
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "localhost"}:
+        return False
+    if allowed_port is not None and parsed.port != allowed_port:
+        return False
+    return True
+
+
+def cleanup_stale_temp_dirs(max_age_seconds: float = 86400.0) -> None:
+    now = time.time()
+    temp_root = Path(tempfile.gettempdir())
+    try:
+        for entry in temp_root.glob("rumble_*"):
+            if not entry.is_dir():
+                continue
+            try:
+                if now - entry.stat().st_mtime > max_age_seconds:
+                    shutil.rmtree(entry, ignore_errors=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
 app = FastAPI(title="Rumble 日本語文字起こし", docs_url=None, redoc_url=None)
+app.state.allowed_port = None
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    allowed_port = getattr(request.app.state, "allowed_port", None)
+    if not is_allowed_host(request.headers.get("host"), allowed_port):
+        return JSONResponse({"detail": "許可されていないHostヘッダーです"}, status_code=403)
+    if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
+        if not is_allowed_origin(request.headers.get("origin"), allowed_port):
+            return JSONResponse({"detail": "接続元を確認できません"}, status_code=403)
+        fetch_site = request.headers.get("sec-fetch-site", "").lower()
+        if fetch_site and fetch_site not in {"same-origin", "none"}:
+            return JSONResponse({"detail": "クロスサイトリクエストは許可されていません"}, status_code=403)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+    return response
+
+
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -307,13 +387,15 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
     filename = Path((audio.filename or "recording.webm").replace("\\", "/")).name[:120]
     if Path(filename).suffix.lower() not in EXTENSIONS:
         raise HTTPException(400, "対応する音声形式ではありません")
+    global in_flight_uploads
     cleanup_jobs()
     with jobs_lock:
         if live_gate["active"]:
             raise HTTPException(409, "マイクのリアルタイム認識中です。停止後に音声ファイルを処理してください")
         active = sum(j.state in {"queued", "running"} for j in jobs.values())
-        if active >= MAX_QUEUE:
+        if active + in_flight_uploads >= MAX_QUEUE:
             raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
+        in_flight_uploads += 1
     directory = Path(tempfile.mkdtemp(prefix="rumble_"))
     source = directory / ("source" + Path(filename).suffix.lower())
     try:
@@ -331,6 +413,9 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
         with jobs_lock:
             if live_gate["active"]:
                 raise HTTPException(409, "リアルタイム認識中はファイルを処理できません")
+            active = sum(j.state in {"queued", "running"} for j in jobs.values())
+            if active >= MAX_QUEUE:
+                raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
             jobs[job.id] = job
         worker.submit(run_job, job)
         return {"job_id": job.id}
@@ -338,6 +423,8 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
         shutil.rmtree(directory, ignore_errors=True)
         raise
     finally:
+        with jobs_lock:
+            in_flight_uploads = max(0, in_flight_uploads - 1)
         await audio.close()
 
 
