@@ -109,11 +109,6 @@ jobs:
             .\.venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
           }
 
-      - name: Run unit tests
-        shell: pwsh
-        run: |
-          .\.venv\Scripts\python.exe -m pytest tests -q
-
       - name: Download FFmpeg (LGPL win64)
         shell: pwsh
         run: |
@@ -143,6 +138,11 @@ jobs:
             .\.venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
           }
           Get-PSDrive C
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m pytest tests -q
 
       - name: Build lean Windows executable
         shell: cmd
