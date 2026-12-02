@@ -3,7 +3,7 @@
 ## 起動
 
 1. Windowsデスクトップの **Rumble 日本語文字起こし (Windows)** をダブルクリックします。
-2. または `D:\Codex\rumble2-ja-windows\dist_haas\RumbleJapanese\RumbleJapanese.exe` を直接実行します（Rumble/Haas切替対応版）。
+2. または展開したフォルダー（自作ビルドの場合は `dist_haas\RumbleJapanese\` 等）内の `RumbleJapanese.exe` を直接実行します（Rumble/Haas切替対応版）。
 3. Windows標準のWebView2を利用した日本語ウィンドウが表示されます。
 4. 音声ファイルをドラッグ＆ドロップ、またはマイクで録音し、「文字起こしを開始」。
 5. **リアルタイム認識**：左側の「ライブ文字起こし」タブから「ライブ認識を開始」を押し、Windowsのマイク使用許可を与えます。話している間に、数秒単位で認識結果が追記されます。「終了して確定」を押すと、残りの音声も処理します。
@@ -17,18 +17,28 @@
 本アプリはフォルダー配布です。`RumbleJapanese.exe` のみをコピーせず、必ず以下のディレクトリを丸ごと保持してください：
 
 ```text
-dist_quality/
-└── RumbleJapanese/
-    ├── RumbleJapanese.exe   ← これをダブルクリック
-    ├── _internal/            ← Pythonランタイムと依存ライブラリ
-    ├── model/                ← 日本語対応モデル（約1GB）
-    └── ffmpeg.exe            ← 音声デコード
+RumbleJapanese/
+├── RumbleJapanese.exe        ← これをダブルクリック
+├── _internal/                ← Pythonランタイムと依存ライブラリ
+├── model/                    ← Rumble-2-Flashモデル（約1GB）
+├── haas_model/               ← Haas日本語会話モデル（同梱時）
+├── voice_models/             ← Inworld Voice Isolator（同梱時）
+├── ffmpeg.exe                ← 音声デコード
+└── *_LICENSE.txt / NOTICE    ← 同梱コンポーネントのライセンス
 ```
+
+### GitHub Releases からの入手と展開
+
+GitHub Releases の1ファイル上限（2GB）に収めるため、配布版は7-Zipの分割アーカイブ（`RumbleJapanese-<tag>-win64.7z.001`, `.002`, ...）として公開しています。
+
+1. [Releases](https://github.com/xmeta/rumble2-ja/releases) から該当バージョンの分割ファイルをすべて同じフォルダーに保存します。
+2. 7-Zip で `.7z.001` を展開し、`RumbleJapanese\RumbleJapanese.exe` を実行します。
+3. 必要に応じて添付の `SHA256SUMS.txt` でファイルの整合性を検証してください。
 
 Windows 11 x64、WebView2 Runtime、Visual C++ Redistributable x64が必要になる場合があります。
 GPU実行はNVIDIAドライバの対応に依存します。対応しないGPUではCPUモード（`RUMBLE_DEVICE=cpu`）を利用できます。
 
-アプリは端末内の `127.0.0.1` のランダムなポートにのみサーバーを公開します。音声ファイルは認識のためローカルの一時フォルダーで処理され、処理後に自動削除されます。ライブ音声はWebSocketでローカル転送してRAM上で処理します。外部APIへの音声アップロードはありません。
+アプリは端末内の `127.0.0.1` のランダムなポートにのみサーバーを公開し、`Host`/`Origin`/`Sec-Fetch-Site` 検証およびCSP等のセキュリティヘッダーを適用しています。音声ファイルは FFmpeg（`-protocol_whitelist file` 指定）でローカルの一時フォルダーに展開して処理後に自動削除され、異常終了時に残った古い一時ディレクトリも次回起動時に掃除されます。ライブ音声はWebSocketでローカル転送してRAM上で処理します。外部APIへの音声アップロードはありません。
 
 初回モデル取得は不要ですが、利用者の音源やGPUでの精度・処理時間は保証されません。ライブ認識はSilero VAD 6.2.1（CPU/TorchScript）で発話を検出し、無音時には文字起こしを行いません。発話開始前の約200msを保持し、約420msの非発話継続で区間を確定します。連続発話は約5秒で分割します。推論時間が追加されるため、文字単位の真のストリーミングではありません。話者分離や精密な字幕タイムスタンプは未対応です。Windowsの実マイク入力と権限ダイアログはユーザー環境での追加確認が必要です。
 
@@ -68,10 +78,9 @@ VAD依存の追加: `.venv\Scripts\python.exe -m pip install silero-vad==6.2.1`�
 CUDAで使用するPyTorchランタイム・Rumbleモデル・Silero VAD・FFmpegは維持します。
 RTX 2070 SUPERで利用するため、無検証のCUDA DLL除去やCPU版PyTorchへの置き換えは行いません。
 
-Windows側の開発環境で実行:
+リポジトリのルートディレクトリ（Windows環境）で実行:
 
 ```bat
-cd /d D:\Codex\rumble2-ja-windows
 build_lean.cmd
 .venv\Scripts\python.exe test_exe.py dist_lean\RumbleJapanese\RumbleJapanese.exe
 ```
@@ -108,11 +117,10 @@ GUIには、テキスト全体とは別に暫定部分を識別できる表示�
 検証済みの軽量版 (`dist_lean`) を保持するため、新版は別ディレクトリにビルドします。
 
 ```bat
-cd /d D:\Codex\rumble2-ja-windows
 set RUMBLE_DIST_DIR=dist_rolling
 set RUMBLE_BUILD_DIR=build_rolling
 build_lean.cmd
-.venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
+.venv\Scripts\python.exe test_exe.py dist_rolling\RumbleJapanese\RumbleJapanese.exe
 .venv\Scripts\python.exe create_shortcut.py --variant rolling
 ```
 
@@ -143,8 +151,7 @@ GPUメモリ不足が発生した場合は明示的に警告して前の結果�
 
 ### 新版のビルドとロールバック
 
-    cd /d D:\Codex\rumble2-ja-windows
-    set RUMBLE_DIST_DIR=dist_quality
+        set RUMBLE_DIST_DIR=dist_quality
     set RUMBLE_BUILD_DIR=build_quality
     build_lean.cmd
     .venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
@@ -184,8 +191,7 @@ Windowsネイティブの dist_isolator ビルドには録音用・ライブ用�
 同梱するため、実行時にネットワークを利用しません。モデルは固定のSHA-256で検証します。
 ソース環境から再ビルドするには以下を使用します。
 
-    cd /d D:\Codex\rumble2-ja-windows
-    .venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
+        .venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
     .venv\Scripts\python.exe fetch_voice_models.py
     set RUMBLE_DIST_DIR=dist_isolator
     set RUMBLE_BUILD_DIR=build_isolator
@@ -248,8 +254,7 @@ SDKとモデルのLICENSE/NOTICEは static/clear-assets/ に同梱します。
 下記コマンドでライセンス条件に同意したうえで、固定バージョンの
 公式SDK・モデルファイルを検証付きでダウンロードしてビルドします。
 
-    cd /d D:\Codex\rumble2-ja-windows
-    .venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
+        .venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
     set RUMBLE_DIST_DIR=dist_isolator
     set RUMBLE_BUILD_DIR=build_isolator
     set RUMBLE_BUNDLE_ISOLATOR=1
@@ -315,3 +320,10 @@ set RUMBLE_TEST_MODEL=rumble
 
 デスクトップショートカットの切替は `create_shortcut.py --variant haas`、
 旧版への復帰は `create_shortcut.py --variant isolator` です。
+
+## GitHub Actions による自動ビルド・リリース
+
+`.github/workflows/release-windows.yml` により、`windows-latest` 上での単体テスト・PyInstallerビルド・1.8GB単位の7-Zip分割アーカイブ作成・GitHub Release公開を自動化しています。
+
+- **タグでリリース**: `git tag v0.1.0 && git push origin v0.1.0`
+- **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag` や `bundle_haas` / `bundle_isolator` / `bundle_clear` を指定可能）
