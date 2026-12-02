@@ -1,6 +1,3 @@
---extra-index-url https://download.pytorch.org/whl/cpu
-torch
-torchaudio
 fastapi
 uvicorn[standard]
 websockets
@@ -9,6 +6,7 @@ numpy
 scipy
 pydantic
 httpx
+huggingface_hub
 pytest
 silero-vad==6.2.1
 inworld-voice-isolation==1.0.0

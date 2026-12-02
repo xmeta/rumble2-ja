@@ -12,6 +12,11 @@
    git checkout -b fix/your-topic
    ```
 3. **変更とローカル確認を行う**
+   - 軽量 CI 用の依存関係（仮想環境で実行）：
+     ```bash
+     python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+     python -m pip install -r requirements-ci.txt
+     ```
    - Python 構文チェック（Windows PowerShell / CMD・Linux 両対応）：
      ```bash
      python -m compileall -q src packaging scripts tests
@@ -20,7 +25,7 @@
      ```bash
      pytest tests -q -k "not test_processor_template_uses_rumble_controls_without_internet"
      ```
-   - フルテスト（`model/` またはキャッシュ済みモデル資産・`transformers` 導入環境向け）：
+   - フルテスト（`model/` またはアプリで取得済みの Rumble モデル資産・`transformers` 導入環境向け）：
      ```bash
      pytest tests -q
      ```
