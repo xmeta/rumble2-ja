@@ -326,5 +326,6 @@ set RUMBLE_TEST_MODEL=rumble
 `.github/workflows/release-windows.yml` により、`windows-latest` 上での単体テスト・PyInstallerビルド・7-Zipアーカイブ作成（1900MiB超の場合は分割）・GitHub Release公開を自動化しています。
 
 - **タグでリリース**: `git tag v0.1.0 && git push origin v0.1.0`
-- **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag`、`bundle_models`、`bundle_clear`、`draft` を指定可能）。
+- **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag`、`bundle_models`、`bundle_clear`、`draft` を指定可能）。対象タグは事前にGitHubに存在する必要があります。実行対象のrefにそのタグを選択してください。タグとビルド対象コミットが一致しない場合はビルド前に停止します。
+- **権限**: Release作成は既存タグを `gh release create --verify-tag` で使用するため、Actions内で新しいタグを作成する必要はありません。タグの作成とpushは権限のある開発者が行います。
 - **公開失敗時の回収**: リリース公開前にアーカイブと `SHA256SUMS.txt` を Actions の成果物として7日間保存します。保存に成功していれば、Release API が403などで失敗した場合も該当実行の Artifacts から回収し、対象コミットとチェックサムを確認してから、公開権限のある利用者がリリースに登録できます。成果物の保存だけが失敗した場合も Release 公開は試行します。Actions の権限を一律に引き上げる必要はありません。

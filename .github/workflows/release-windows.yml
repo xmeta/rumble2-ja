@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Existing release tag pointing to the selected ref (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
       bundle_models:
@@ -64,14 +64,19 @@ jobs:
       - name: Resolve release parameters
         id: meta
         shell: pwsh
+        env:
+          RELEASE_INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_INPUT_MODELS: ${{ inputs.bundle_models }}
+          RELEASE_INPUT_CLEAR: ${{ inputs.bundle_clear }}
+          RELEASE_INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}"
-            $models = "${{ inputs.bundle_models }}"
-            $clear = "${{ inputs.bundle_clear }}"
-            $draft = "${{ inputs.draft }}"
+          if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+            $tag = $env:RELEASE_INPUT_TAG
+            $models = $env:RELEASE_INPUT_MODELS
+            $clear = $env:RELEASE_INPUT_CLEAR
+            $draft = $env:RELEASE_INPUT_DRAFT
           } else {
-            $tag = "${{ github.ref_name }}"
+            $tag = $env:GITHUB_REF_NAME
             $models = "false"
             $clear = "false"
             $draft = "false"
@@ -83,6 +88,26 @@ jobs:
           "bundle_models=$models" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "bundle_clear=$clear" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Verify existing release tag before building
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $tagRef = "refs/tags/$tag"
+          git fetch --no-tags origin "${tagRef}:${tagRef}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release tag $tag must already exist on GitHub. Create and push it from an authorized account, or select an existing tag when running this workflow."
+          }
+          $tagCommit = git rev-parse --verify "$tagRef^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve release tag $tag to a commit" }
+          $buildCommit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve build commit" }
+          if ($tagCommit -ne $buildCommit) {
+            throw "Release tag $tag points to $tagCommit, but this workflow checked out $buildCommit. Run the workflow from the tag itself."
+          }
+          Write-Host "Verified release tag $tag at $buildCommit"
 
       - name: Create venv and install Python dependencies
         shell: pwsh
@@ -234,7 +259,7 @@ jobs:
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file release_notes.md
             if ($LASTEXITCODE -ne 0) { throw "Release edit failed: $LASTEXITCODE" }
           } else {
-            $releaseArgs = @("release", "create", $tag) + $files + @("--repo", $env:GITHUB_REPOSITORY, "--target", $env:GITHUB_SHA, "--title", "Rumble Japanese $tag (Windows x64)", "--notes-file", "release_notes.md")
+            $releaseArgs = @("release", "create", $tag) + $files + @("--repo", $env:GITHUB_REPOSITORY, "--verify-tag", "--title", "Rumble Japanese $tag (Windows x64)", "--notes-file", "release_notes.md")
             if ("${{ steps.meta.outputs.draft }}" -eq "true") {
               $releaseArgs += "--draft"
             }
