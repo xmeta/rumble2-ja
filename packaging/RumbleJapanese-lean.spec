@@ -48,6 +48,9 @@ a = Analysis(
     binaries=collect_dynamic_libs("torch") + web_binaries + haas_binaries,
     datas=[(str(REPO_ROOT / "static"), "static")]
         + collect_data_files("transformers")
+        # Transformers 5.25+ imports kernels; its JSON dependency table is
+        # opened by file path at runtime and is not part of PyInstaller's PYZ.
+        + collect_data_files("kernels")
         + collect_data_files("silero_vad")
         + web_datas + haas_datas,
     hiddenimports=[

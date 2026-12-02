@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import multiprocessing
+import importlib.util
+import json
 import os
 import socket
 import sys
@@ -35,6 +37,30 @@ def bind_local_socket() -> tuple[socket.socket, int]:
     except Exception:
         sock.close()
         raise
+
+def verify_runtime(report_path: Path) -> int:
+    """Headless smoke check of the frozen ASR imports; no weights or GUI needed."""
+    report = {"ok": False, "frozen": bool(getattr(sys, "frozen", False))}
+    try:
+        import torch
+        import transformers
+        from transformers import AutoProcessor, AutoModelForMultimodalLM
+        from transformers.models.qwen3_asr import modeling_qwen3_asr
+
+        # Import the exact module that reads kernels' packaged dependency JSON.
+        # Older Transformers releases do not require kernels.
+        if importlib.util.find_spec("kernels") is not None:
+            from kernels._internals import python_deps
+            report["kernels_dependency_data"] = True
+        else:
+            report["kernels_dependency_data"] = None
+        assert AutoProcessor is not None and AutoModelForMultimodalLM is not None
+        assert modeling_qwen3_asr is not None and torch.zeros(1).item() == 0
+        report.update(ok=True, transformers=transformers.__version__, torch=torch.__version__)
+    except Exception:
+        report["error"] = traceback.format_exc()
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 0 if report["ok"] else 1
 
 def main() -> None:
     multiprocessing.freeze_support()
@@ -88,4 +114,7 @@ def main() -> None:
         raise
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
+        multiprocessing.freeze_support()
+        raise SystemExit(verify_runtime(Path(sys.argv[2])))
     main()
