@@ -31,9 +31,11 @@ RumbleJapanese/
 
 GitHub Releases ではモデル重みを同梱しないクライアント本体（`RumbleJapanese-<tag>-win64.7z`、1.9GB超の場合のみ分割）を公開しています。
 
-1. [Releases](https://github.com/xmeta/rumble2-ja/releases) からアーカイブをダウンロードし、7-Zip で展開します（必要に応じて `SHA256SUMS.txt` で検証）。
+1. [Releases](https://github.com/xmeta/rumble2-ja/releases) からアーカイブをダウンロードし、最新の7-Zipで展開します（必要に応じて `SHA256SUMS.txt` で検証。古い7-Zip 18.05では一部の圧縮方式に非対応です）。
 2. `RumbleJapanese\RumbleJapanese.exe` を実行します。
-3. **Rumble-2-Flash** は初回実行時に `%LOCALAPPDATA%\RumbleJapanese\hf_cache` へ自動ダウンロードされます。**Haas** や **Inworld Voice Isolator** は画面上で選択時に表示されるダウンロードボタンから `%LOCALAPPDATA%\RumbleJapanese\models` へ取得できます。
+3. **Rumble-2-Flash** はモデル選択欄の「Rumble-2-Flashモデルをダウンロード（約1.03GB）」を押して `%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash` へ取得します。ダウンロード完了後に認識開始ボタンが有効になり、推論時はローカルファイルのみを使います。取得失敗時はボタンから再試行できます。既存の完全な同梱モデルや対応するキャッシュも利用します。**Haas** や **Inworld Voice Isolator** は画面上で選択時に表示されるダウンロードボタンから `%LOCALAPPDATA%\RumbleJapanese\models` へ取得できます。
+
+v0.1.1 では空のキャッシュからの実ダウンロード（15ファイル）、GPUによる日本語ファイル認識、再読み込み後の取得済み判定をWindows上のブラウザで確認しました。再検証は `\.venv\Scripts\python.exe tests\integration\test_rumble_download_browser.py` で実行できます（Playwrightとネット接続が必要です）。
 
 Windows 11 x64、WebView2 Runtime、Visual C++ Redistributable x64が必要になる場合があります。
 GPU実行はNVIDIAドライバの対応に依存します。対応しないGPUではCPUモード（`RUMBLE_DEVICE=cpu`）を利用できます。
@@ -323,7 +325,11 @@ set RUMBLE_TEST_MODEL=rumble
 
 ## GitHub Actions による自動ビルド・リリース
 
-`.github/workflows/release-windows.yml` により、`windows-latest` 上での単体テスト・PyInstallerビルド・1.8GB単位の7-Zip分割アーカイブ作成・GitHub Release公開を自動化しています。
+`.github/workflows/release-windows.yml` により、`windows-latest` 上での単体テスト・PyInstallerビルド・配布EXE自身のASRランタイム読み込み検証（`--verify-runtime`、オフライン・モデル重み不要）・7-Zipアーカイブ作成（1900MiB超の場合は分割）・GitHub Release公開を自動化しています。
+
+v0.1.2 の配布EXEでは、Transformers 5.25.0 が依存する `kernels` の `python_depends.json` が不足しており、モデル取得後の認識が失敗する問題がありました。v0.1.3 ではデータファイルを同梱し、公開前に実行ファイルで読み込みを確認します。公開EXEを用いたダウンロード・GPU認識の再検証は `.venv\Scripts\python.exe tests\integration\test_rumble_download_browser.py --exe path\to\RumbleJapanese.exe` で実施できます（モデル非同梱版、Playwright、psutil、ネット接続が必要）。
 
 - **タグでリリース**: `git tag v0.1.0 && git push origin v0.1.0`
-- **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag` や `bundle_haas` / `bundle_isolator` / `bundle_clear` を指定可能）
+- **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag`、`bundle_models`、`bundle_clear`、`draft` を指定可能）。対象タグは事前にGitHubに存在する必要があります。ワークフローは `main` などから起動でき、指定されたタグのソースコードをチェックアウトしてビルドします。タグとビルド対象コミットが一致しない場合はビルド前に停止します。
+- **権限**: Release作成は既存タグを `gh release create --verify-tag` で使用するため、Actions内で新しいタグを作成する必要はありません。タグの作成とpushは権限のある開発者が行います。
+- **公開失敗時の回収**: リリース公開前にアーカイブと `SHA256SUMS.txt` を Actions の成果物として7日間保存します。保存に成功していれば、Release API が403などで失敗した場合も該当実行の Artifacts から回収し、対象コミットとチェックサムを確認してから、公開権限のある利用者がリリースに登録できます。成果物の保存だけが失敗した場合も Release 公開は試行します。Actions の権限を一律に引き上げる必要はありません。

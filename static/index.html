@@ -84,8 +84,10 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 </div>
 <label for="asrModel" class="label">文字起こしモデル</label>
 <select id="asrModel"><option value="rumble" selected>Rumble-2-Flash（多言語・GPU対応）</option><option value="haas">Haas-ja-v1.0-dialogue（日本語会話・CPU）</option></select>
-<div class="asr-help" id="asrModelInfo">Rumbleの認識設定を利用できます。</div>
+<div class="asr-help" id="asrModelInfo" role="status">モデルの取得状況を確認しています。</div>
+<button id="downloadRumbleBtn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Rumble-2-Flashモデルをダウンロード（約1.03GB）</button>
 <button id="downloadHaasBtn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Haasモデルをダウンロード（約481MB）</button>
+<div class="asr-help" id="modelDownloadStatus" role="status" aria-live="polite" hidden></div>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
 <p class="muted">通常は「日本語」を選ぶと誤認識を抑えやすくなります。</p>
 <div class="asr-settings" id="noiseReductionPanel">

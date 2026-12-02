@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Existing release tag to build (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
       bundle_models:
@@ -53,25 +53,22 @@ jobs:
           }
           Get-PSDrive C
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
       - name: Resolve release parameters
         id: meta
         shell: pwsh
+        env:
+          RELEASE_INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_INPUT_MODELS: ${{ inputs.bundle_models }}
+          RELEASE_INPUT_CLEAR: ${{ inputs.bundle_clear }}
+          RELEASE_INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}"
-            $models = "${{ inputs.bundle_models }}"
-            $clear = "${{ inputs.bundle_clear }}"
-            $draft = "${{ inputs.draft }}"
+          if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+            $tag = $env:RELEASE_INPUT_TAG
+            $models = $env:RELEASE_INPUT_MODELS
+            $clear = $env:RELEASE_INPUT_CLEAR
+            $draft = $env:RELEASE_INPUT_DRAFT
           } else {
-            $tag = "${{ github.ref_name }}"
+            $tag = $env:GITHUB_REF_NAME
             $models = "false"
             $clear = "false"
             $draft = "false"
@@ -84,6 +81,38 @@ jobs:
           "bundle_clear=$clear" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', steps.meta.outputs.tag) || github.sha }}
+
+      - name: Verify existing release tag before building
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $tagRef = "refs/tags/$tag"
+          # Fetch into FETCH_HEAD, not a local tag ref: checkout may have
+          # materialized an annotated tag as a lightweight tag in a shallow clone.
+          git fetch --no-tags origin "$tagRef"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release tag $tag must already exist on GitHub. Create and push it from an authorized account, or select an existing tag when running this workflow."
+          }
+          $tagCommit = git rev-parse --verify "FETCH_HEAD^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve release tag $tag to a commit" }
+          $buildCommit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve build commit" }
+          if ($tagCommit -ne $buildCommit) {
+            throw "Release tag $tag points to $tagCommit, but this workflow checked out $buildCommit. Retry using the current tag."
+          }
+          Write-Host "Verified release tag $tag at $buildCommit"
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Create venv and install Python dependencies
         shell: pwsh
         run: |
@@ -92,8 +121,8 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu128
           .\.venv\Scripts\python.exe -m pip install `
             fastapi "uvicorn[standard]" websockets python-multipart `
-            numpy scipy pydantic transformers safetensors sentencepiece `
-            huggingface_hub pywebview pythonnet pyinstaller pytest httpx `
+            numpy scipy pydantic transformers==5.25.0 kernels==0.19.1 safetensors sentencepiece `
+            huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx `
             silero-vad==6.2.1 sherpa-onnx==2.0.1 inworld-voice-isolation==1.0.0
 
       - name: Download FFmpeg (LGPL win64)
@@ -142,8 +171,29 @@ jobs:
           RUMBLE_BUNDLE_CLEAR: ${{ steps.meta.outputs.bundle_clear == 'true' && '1' || '0' }}
         run: |
           call packaging\build_lean.cmd
+          if errorlevel 1 exit /b 1
           if exist FFMPEG_LICENSE.txt copy /y FFMPEG_LICENSE.txt dist_release\RumbleJapanese\FFMPEG_LICENSE.txt >nul
           copy /y README_WINDOWS.md dist_release\RumbleJapanese\README_WINDOWS.md >nul
+
+      - name: Verify frozen ASR runtime before packaging
+        shell: pwsh
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          $exe = (Resolve-Path dist_release\RumbleJapanese\RumbleJapanese.exe).Path
+          $data = 'dist_release\RumbleJapanese\_internal\kernels\_internals\python_depends.json'
+          if (-not (Test-Path -LiteralPath $data -PathType Leaf)) { throw 'Missing kernels dependency data' }
+          Get-Content -LiteralPath $data -Raw | ConvertFrom-Json | Out-Null
+          $report = 'frozen-runtime-check.json'
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+          $process = Start-Process -FilePath $exe -ArgumentList @('--verify-runtime', $report) -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -PassThru
+          if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Frozen runtime verification timed out' }
+          if (-not (Test-Path -LiteralPath $report)) { throw "Frozen runtime did not write a report (exit $($process.ExitCode))" }
+          $result = Get-Content -LiteralPath $report -Raw
+          Write-Host $result
+          $parsed = $result | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data) { throw 'Frozen ASR runtime verification failed' }
 
       - name: Reclaim disk space before packaging
         shell: pwsh
@@ -178,12 +228,29 @@ jobs:
           $checksums | Set-Content -LiteralPath "release_assets\SHA256SUMS.txt" -Encoding ascii
           Get-ChildItem release_assets | Format-Table Name, Length
 
+      - name: Preserve release assets for recovery
+        id: recovery
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: RumbleJapanese-${{ steps.meta.outputs.tag }}-win64
+          path: release_assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECOVERY_ARTIFACT_URL: ${{ steps.recovery.outputs.artifact-url }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
+          if ($env:RECOVERY_ARTIFACT_URL) {
+            Write-Host "Recovery artifact: $env:RECOVERY_ARTIFACT_URL"
+          } else {
+            Write-Warning "Recovery artifact unavailable; attempting Release publication anyway."
+          }
           $files = (Get-ChildItem release_assets | ForEach-Object { $_.FullName })
           $notes = @"
           ## Rumble 日本語文字起こし Windows版 ($tag)
@@ -192,9 +259,9 @@ jobs:
 
           ### インストール・起動方法
           1. 添付の `.7z` アーカイブ（2GB超で分割されている場合は `.7z.001`, `.7z.002`, ... すべて）をダウンロードします。
-          2. [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します。
+          2. 最新の [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します（古い7-Zip 18.05では一部の圧縮方式に非対応です）。
           3. **モデルの取得**:
-             - **Rumble-2-Flash**: 初回文字起こし実行時に自動ダウンロードされます（`%LOCALAPPDATA%\RumbleJapanese\hf_cache`）。
+             - **Rumble-2-Flash**: 画面上のダウンロードボタンから取得します（約1.03GB、`%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash`）。
              - **Haas / Inworld Voice Isolator**: 画面上で各モデルを選ぶと表示されるダウンロードボタンから取得できます（`%LOCALAPPDATA%\RumbleJapanese\models`、SHA-256検証付き）。
 
           ### 同梱構成
@@ -208,19 +275,19 @@ jobs:
 
           # Native commands do not reliably throw on nonzero exit codes.
           $PSNativeCommandUseErrorActionPreference = $false
-          gh release view $tag 2>$null | Out-Null
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
           $exists = $LASTEXITCODE -eq 0
 
           if ($exists) {
-            gh release upload $tag @files --clobber
+            gh release upload $tag @files --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw "Release upload failed: $LASTEXITCODE" }
-            gh release edit $tag --notes-file release_notes.md
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file release_notes.md
             if ($LASTEXITCODE -ne 0) { throw "Release edit failed: $LASTEXITCODE" }
           } else {
-            $releaseArgs = @("release", "create", $tag) + $files + @("--target", $env:GITHUB_SHA, "--title", "Rumble Japanese $tag (Windows x64)", "--notes-file", "release_notes.md")
+            $releaseArgs = @("release", "create", $tag) + $files + @("--repo", $env:GITHUB_REPOSITORY, "--verify-tag", "--title", "Rumble Japanese $tag (Windows x64)", "--notes-file", "release_notes.md")
             if ("${{ steps.meta.outputs.draft }}" -eq "true") {
               $releaseArgs += "--draft"
             }
             & gh @releaseArgs
-            if ($LASTEXITCODE -ne 0) { throw "Release creation failed: $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw "Release creation failed: $LASTEXITCODE. If recovery artifact upload succeeded, download the assets from this workflow run; check release permissions and tag rules before retrying." }
           }

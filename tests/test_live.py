@@ -34,6 +34,13 @@ class FakeEngine:
         return "今日はいい天気です。"
 
 
+@pytest.fixture(autouse=True)
+def fake_rumble_availability(monkeypatch):
+    # Live unit tests mock inference and do not require the actual model weights.
+    import app as server
+    monkeypatch.setattr(server, "rumble_model_dir", lambda: server.APP_HOME / "model")
+
+
 def speech(seconds, rate=SAMPLE_RATE, amplitude=.12):
     t = np.arange(int(rate * seconds), dtype=np.float32) / rate
     return np.sin(2*np.pi*350*t)*amplitude
