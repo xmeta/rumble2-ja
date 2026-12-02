@@ -1,0 +1,317 @@
+# Rumble 日本語文字起こし — Windowsネイティブ EXE版
+
+## 起動
+
+1. Windowsデスクトップの **Rumble 日本語文字起こし (Windows)** をダブルクリックします。
+2. または `D:\Codex\rumble2-ja-windows\dist_haas\RumbleJapanese\RumbleJapanese.exe` を直接実行します（Rumble/Haas切替対応版）。
+3. Windows標準のWebView2を利用した日本語ウィンドウが表示されます。
+4. 音声ファイルをドラッグ＆ドロップ、またはマイクで録音し、「文字起こしを開始」。
+5. **リアルタイム認識**：左側の「ライブ文字起こし」タブから「ライブ認識を開始」を押し、Windowsのマイク使用許可を与えます。話している間に、数秒単位で認識結果が追記されます。「終了して確定」を押すと、残りの音声も処理します。
+6. 結果をコピーするか、TXTで保存します。
+7. ウィンドウを閉じると推論サーバーが終了します。
+
+**WSL、Linux、別途のPythonインストールは不要です。** 推論はWindows環境のCUDAまたはCPU上で実行します。推論用モデルも同梱しています。軽量版の配布フォルダーは約5.4GB（従来版約6.0GB）です。CUDA DLLが最大の容量要因です。
+
+## 配布
+
+本アプリはフォルダー配布です。`RumbleJapanese.exe` のみをコピーせず、必ず以下のディレクトリを丸ごと保持してください：
+
+```text
+dist_quality/
+└── RumbleJapanese/
+    ├── RumbleJapanese.exe   ← これをダブルクリック
+    ├── _internal/            ← Pythonランタイムと依存ライブラリ
+    ├── model/                ← 日本語対応モデル（約1GB）
+    └── ffmpeg.exe            ← 音声デコード
+```
+
+Windows 11 x64、WebView2 Runtime、Visual C++ Redistributable x64が必要になる場合があります。
+GPU実行はNVIDIAドライバの対応に依存します。対応しないGPUではCPUモード（`RUMBLE_DEVICE=cpu`）を利用できます。
+
+アプリは端末内の `127.0.0.1` のランダムなポートにのみサーバーを公開します。音声ファイルは認識のためローカルの一時フォルダーで処理され、処理後に自動削除されます。ライブ音声はWebSocketでローカル転送してRAM上で処理します。外部APIへの音声アップロードはありません。
+
+初回モデル取得は不要ですが、利用者の音源やGPUでの精度・処理時間は保証されません。ライブ認識はSilero VAD 6.2.1（CPU/TorchScript）で発話を検出し、無音時には文字起こしを行いません。発話開始前の約200msを保持し、約420msの非発話継続で区間を確定します。連続発話は約5秒で分割します。推論時間が追加されるため、文字単位の真のストリーミングではありません。話者分離や精密な字幕タイムスタンプは未対応です。Windowsの実マイク入力と権限ダイアログはユーザー環境での追加確認が必要です。
+
+## 開発者向け
+
+- `windows_main.py` — WindowsネイティブGUIエントリーポイント（pywebview）
+- `app.py` — ローカルASRバックエンド（FastAPI）
+- `live.py` — WebSocketライブ認識ジョブ管理
+- `speech_vad.py` — Silero VADのオンライン発話区間検出
+- `tests/test_live.py` — VAD区間、無音、連続発話、終了処理のテスト
+- `static` — 日本語GUI
+- `model` — Hugging Faceから取得したRumble-2-Flashモデル
+- `build_native.cmd` — WindowsでPyInstallerビルド
+- `windows_smoke.py` — Windows CUDA日本語ASR検証スクリプト
+
+VAD依存の追加: `.venv\Scripts\python.exe -m pip install silero-vad==6.2.1`。ビルド時に `--collect-data silero_vad` でVADモデルを同梱します。起動時のモデルダウンロードはありません。
+
+ビルド環境: Windows 11, Python 3.13, PyInstaller 6.20, Transformers 5.23, PyTorch 2.11 + CUDA 12.8。
+
+## ライセンスと帰属
+
+- Silero VAD (Silero Team): https://github.com/snakers4/silero-vad (MIT)
+- Rumble-2-Flash (Reson8): https://huggingface.co/Reson8/Rumble-2-Flash (Apache 2.0)
+- PyTorch: https://github.com/pytorch/pytorch/blob/main/LICENSE
+- Transformers: https://github.com/huggingface/transformers/blob/main/LICENSE
+- FFmpeg: https://ffmpeg.org/legal.html — 配布するビルドの構成によってGPL/LGPL等の義務が変わります。再配布前に必ず確認してください。
+
+本アプリはReson8公式製品ではありません。
+
+## 軽量版ビルド
+
+通常の `build_native.cmd` は従来版を再生成するために残しています。
+`build_lean.cmd` は `RumbleJapanese-lean.spec` を用い、現行ビルド環境にある不要な
+学習・画像認識・分析・実験用パッケージを除外して、
+`dist_lean\RumbleJapanese` に**別の候補版**を作ります。
+
+CUDAで使用するPyTorchランタイム・Rumbleモデル・Silero VAD・FFmpegは維持します。
+RTX 2070 SUPERで利用するため、無検証のCUDA DLL除去やCPU版PyTorchへの置き換えは行いません。
+
+Windows側の開発環境で実行:
+
+```bat
+cd /d D:\Codex\rumble2-ja-windows
+build_lean.cmd
+.venv\Scripts\python.exe test_exe.py dist_lean\RumbleJapanese\RumbleJapanese.exe
+```
+
+`test_exe.py` はオフライン設定で候補EXEを実際に起動し、
+**音声ファイル認識・ライブ音声WebSocket・日本語認識結果**を検証します。
+動作確認前に既存の `dist\RumbleJapanese` を上書きしないでください。
+ライセンスファイルおよび `model` と `_internal` を含むフォルダー全体が配布単位です。
+
+なお、旧版と軽量版の両方を保持するとディスク使用量は一時的に増えます。
+
+実測（`du -sh`）：従来版約6.0GB、軽量版約5.4GB。約600MBを削減しました。PyTorchのCUDA DLL約4GBは維持します。RTX 2070 SUPERでの音声ファイル認識、Silero VAD付きライブ認識、オフライン実行を検証済みです。
+
+Windowsによって既存の配布フォルダーがロックされていることがあるため、移動・上書きはしません。`create_shortcut.py --variant optimized` でデスクトップショートカットを軽量版へ切り替えます。`create_shortcut.py --variant full` で従来版へ戻せます。両方を保持するためディスク使用量は増えます。
+
+## ローリング再認識と暫定結果の修正
+
+Silero VADで発話区間を検出し、最初の認識結果を `partial` イベントとして画面に暫定表示します。
+後続発話が届くと、前の区間の**音声データを含めてRumbleに再入力**し、直近の暫定範囲全体を新しい認識結果で置換します。
+以前に認識した文字列を後続の文字列と単純連結する方式ではありません。
+
+再認識対象は最大12秒、またはVADの5区間までです。発話間の無音が4秒を超える場合も、それまでの範囲を確定します。
+VAD区間間には最大480msまでの無音を残します。長時間の無音はバッファに保存しません。
+範囲が切り替わった時点、および録音終了時に `commit` イベントを送ります。
+確定済みテキストは変更されず、**次の発話で修正できるのは現在の暫定範囲だけ**です。
+GUIには、テキスト全体とは別に暫定部分を識別できる表示を追加しています。
+
+単語単位のタイムスタンプや単語アラインメントを実装していないため、
+これは「複数回一致した文字列だけを確定する」アルゴリズムではありません。
+精度の改善は未保証であり、再推論によりGPU負荷と遅延が増える可能性があります。
+
+### Windows版の再ビルドと切り替え
+
+検証済みの軽量版 (`dist_lean`) を保持するため、新版は別ディレクトリにビルドします。
+
+```bat
+cd /d D:\Codex\rumble2-ja-windows
+set RUMBLE_DIST_DIR=dist_rolling
+set RUMBLE_BUILD_DIR=build_rolling
+build_lean.cmd
+.venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
+.venv\Scripts\python.exe create_shortcut.py --variant rolling
+```
+
+従来の軽量版へ戻すには `create_shortcut.py --variant optimized` を、
+さらに以前のフルビルド版へ戻すには `--variant full` を使います。
+音声ファイルを選んで認識する機能と「録音して変換」機能は従来どおりです。
+
+## 精度改善版（確定制御・専門語・最終確認）
+
+複数回の認識で句点・疑問符・感嘆符まで一致した先頭文を検出し、
+ライブ画面では「一致した文頭（未確定）」と表示します。
+音声と文字の精密なアラインメントがないため、文字数を使って音声を途中で削除する処理は行いません。
+安定した文全体が約1.8秒以上の無音を挟んで続く場合には、その文を確定します。
+そうでない場合も、4秒超の無音、最大12秒・5区間のバッファ上限、録音終了時には確定します。
+バッファ上限による確定は精度を保証する意味ではありません。
+
+会話・固有名詞の設定画面では、Rumble公式のfiller（フィラー保持）、
+verbatim（繰り返し保持）、digits（数字表記）を変更できます。
+専門用語は300文字以内の語彙リストをVocabulary形式でモデルに渡します。
+音声に含まれない語を誘導する可能性があるため、効果は実音声で評価してください。
+録音を始めた時点のオプションをジョブ単位で固定し、ライブとファイル認識に適用します。
+
+ライブの2区間以上を確定する際は、オプションが有効なら、
+途中のgreedy推論と異なる2ビーム探索で一度だけ確認します。
+GPUメモリ不足が発生した場合は明示的に警告して前の結果を保持します。
+高負荷時は「発話終了時に2候補で確認」をオフにできます。
+ファイルの通常認識にはローリング最終確認を適用しません。
+
+### 新版のビルドとロールバック
+
+    cd /d D:\Codex\rumble2-ja-windows
+    set RUMBLE_DIST_DIR=dist_quality
+    set RUMBLE_BUILD_DIR=build_quality
+    build_lean.cmd
+    .venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
+    .venv\Scripts\python.exe create_shortcut.py --variant quality
+
+前のローリング版へ戻す場合は create_shortcut.py --variant rolling、
+以前の軽量版へ戻す場合は --variant optimized を指定します。
+アプリの展開後サイズはCUDA関連DLLを含むため約5.4GBです。
+精度・処理時間が本当に改善するかは、日本語の正解付き会話音声でCERと遅延を比較してください。
+
+## Inworld Voice Isolatorのノイズ除去（任意）
+
+アプリの「Inworld Voice Isolatorでノイズ除去」をONにすると、Rumbleに渡す前に
+48kHzの音声分離モデルで背景雑音を抑えます。**初期設定はOFF**です。
+音声ファイル・録音して変換・ライブ認識で同じチェックボックスを使用します。
+ON/OFFは認識開始前に切り替え、セッション中は変更できません。
+
+OFFでは旧来の16kHzの認識経路を保ち、Inworldモデルを読み込みません。
+ONでは録音ファイルを48kHzモノラルにデコードして録音向けチェックポイントを使い、
+ライブ認識ではブラウザの48kHzマイク入力をストリーミング向けチェックポイントに通します。
+それぞれの出力は16kHzに変換してSilero VADやRumbleに渡します。
+元のアップロードファイルを上書きせず、使用後の一時処理ファイルは削除します。
+
+ノイズ除去ONは追加のCPU/GPUメモリと処理時間を消費します。
+RTX 2070 SUPERの8GB VRAMではInworldもCUDA上へ置くとWindows WDDM環境で
+推論が長時間停滞したため、VRAMが10GiB以下の場合はInworldをCPUへ自動配置し、
+RumbleをGPUで動かします。CPUのノイズ除去はライブ用途でも遅延する可能性があります。
+VRAMが十分ある環境ではInworldもGPUを利用し、RumbleとのGPU推論はロックで
+直列化して同時CUDA推論を避けます。
+必要に応じて環境変数 RUMBLE_ISOLATOR_DEVICE=cpu または cuda で明示できます。
+モデルが見つからない場合、入力レートが異なる場合、推論が失敗した場合は
+**OFFとして処理したように見せかけず、エラーで中止**します。
+会議の同時発話では静かな話者が除去される可能性があり、適用効果は録音条件次第です。
+必ずノイズ除去あり・なしの日本語CERやフィラー欠落率を比較してください。
+
+Windowsネイティブの dist_isolator ビルドには録音用・ライブ用の2つのチェックポイントを
+同梱するため、実行時にネットワークを利用しません。モデルは固定のSHA-256で検証します。
+ソース環境から再ビルドするには以下を使用します。
+
+    cd /d D:\Codex\rumble2-ja-windows
+    .venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
+    .venv\Scripts\python.exe fetch_voice_models.py
+    set RUMBLE_DIST_DIR=dist_isolator
+    set RUMBLE_BUILD_DIR=build_isolator
+    set RUMBLE_BUNDLE_ISOLATOR=1
+    build_lean.cmd
+    .venv\Scripts\python.exe test_exe.py dist_isolator\RumbleJapanese\RumbleJapanese.exe --check-isolator
+    .venv\Scripts\python.exe create_shortcut.py --variant isolator
+
+不具合があるときは以下で直前のノイズ除去なし品質改善版へ戻せます。
+
+    .venv\Scripts\python.exe create_shortcut.py --variant quality
+
+Inworld Voice Isolator 1.0.0はApache-2.0。配布フォルダー内にLICENSE/NOTICEを収録しています。
+開発元：https://huggingface.co/inworld/voice-isolator
+
+### ライブ音声の終了処理と救済
+
+Voice Isolatorの出力でSilero VADが発話を検出しなかった場合、原音声側で
+検出した発話区間を使って認識する救済を行います（最初から最後まで
+ノイズ除去後に検出区間が0だったケースのみ）。原音声で検出できなかった
+発話まで復元できるわけではありません。確定処理は、InworldとSilero
+両方のflushが完了し、すべての区間を推論キューへ投入してから終了します。
+
+## Clear（Desert Ant Labs）による軽量ノイズ除去
+
+UI「Inworld Voice Isolatorでノイズ除去」のチェック欄に加えて、モデルの
+選択欄があり、Inworld Voice Isolator と Clear by Desert Ant Labs を切り替えられます。
+**初期設定はノイズ除去OFF**です。既存のInworldとノイズ除去OFFは従来どおりです。
+
+Clearは公式ブラウザSDK（@desert-ant-labs/clear 4.3.0）と
+LiteRT.jsを使用し、ブラウザ/WebView2で音声を処理します。録音音声は処理のために
+外部サーバーへ送られません。Clear-Studio v0.3.0の48kHzモデルは約49MBで、
+ClearWeb.wasmやLiteRT WASMを含む配置容量は約128MBです。
+録音・ファイルは認識前に変換し、16kHz WAVとして既存のRumbleへ渡します。
+ライブ認識は約2秒ずつClear SDKに渡し、出力を1秒以下のWebSocketパケットに
+分けてSilero VAD・Rumbleへ送ります（遅延・区間境界での音質劣化に注意）。
+Clearの長い録音はブラウザのメモリを圧迫するため、ファイル前処理は10分以内・
+150MB以内に制限しています。それ以上はInworldを使用してください。
+
+### ライセンスと通信について
+
+Clearは**Apache-2.0などのオープンソースライセンスではありません**。
+[Desert Ant Labs Source-Available License](https://license.desertant.com/)
+に従う必要があり、SDKには利用インストール数を記録する**必須の月次ライセンス確認**
+があります。アプリ識別情報などが送信され、録音音声や認識結果は送信されません。
+**この通信を無効化・迂回してはいけません。** 完全なエアギャップ／オフライン
+運用には署名されたオフラインライセンスを開発元（licensing@desertant.com）
+から入手してください。通常の利用ではGUIでモデル選択後に説明を確認し、
+同意チェックをした場合だけClearを初期化します。
+
+公式SDKをそのまま使用し、ライセンス確認の実装は変更していません。
+「Powered by Desert Ant Labs」の表記と公式サイトへのリンクを画面に設置しています。
+SDKとモデルのLICENSE/NOTICEは static/clear-assets/ に同梱します。
+ライセンス条件（無償利用の上限、再配布、競合モデル学習の制限など）も
+正式な利用前に確認してください。
+
+### アセットの再取得・配布ビルド
+
+ソースのGit管理には重み・WASM・node_modulesを含めません。
+下記コマンドでライセンス条件に同意したうえで、固定バージョンの
+公式SDK・モデルファイルを検証付きでダウンロードしてビルドします。
+
+    cd /d D:\Codex\rumble2-ja-windows
+    .venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
+    set RUMBLE_DIST_DIR=dist_isolator
+    set RUMBLE_BUILD_DIR=build_isolator
+    set RUMBLE_BUNDLE_ISOLATOR=1
+    set RUMBLE_BUNDLE_CLEAR=1
+    build_lean.cmd
+
+Clearに必要なモデル／JS／WASMアセットは配布版の _internal/static/clear-assets
+に同梱され、初回実行時にも推論用重みをダウンロードしません。
+ただし上記のライセンス確認の通信は別途必要です。
+既存のInworldモデルも voice_models/ に同梱されます。
+
+ノイズ除去によってCERが必ず改善する保証はありません。特に小声、短い助詞、
+背景の複数話者を含む音声をClearあり・なし・Inworldで比較してください。
+
+## Haas-ja-v1.0-dialogue（日本語会話向け）
+
+「文字起こしモデル」から Rumble-2-Flash または Haas-ja-v1.0-dialogue を選択できます。
+既定は従来のRumbleです。Haasは日本語専用で、Windows x64でCPU推論します。
+ファイル、録音、ライブ認識、既存のSilero VAD・ローリング再認識・Inworld/Clearの
+前処理に対応します。Rumble固有の専門用語ヒント、フィラー・表記制御、2ビーム確認は
+Haasでは使用しません（ローリング再認識自体は有効です）。
+
+DeNA公式の .nemo 版は Linux/NVIDIA GPU を必要とするため、Windowsでは
+mikasa0231による非公式の量子化ONNX変換（Apache-2.0）を採用しました。
+変換版は約481 MBで、特定のTDTデコーダ実装に依存するため、sherpa-onnx 2.0.1 と
+モデルリビジョンを固定します。公式版と全く同一の認識結果は保証されません。
+音声はローカルで処理し、モデル取得後はHaasの推論に通信は不要です。
+
+    .venv\Scripts\python.exe -m pip install sherpa-onnx==2.0.1
+    .venv\Scripts\python.exe fetch_haas_model.py
+
+配布版は既存のdist_isolatorを上書きせず、以下で別フォルダに作成します。
+
+    set RUMBLE_DIST_DIR=dist_haas
+    set RUMBLE_BUILD_DIR=build_haas
+    set RUMBLE_BUNDLE_ISOLATOR=1
+    set RUMBLE_BUNDLE_CLEAR=1
+    build_lean.cmd
+
+Haasモデル・LICENSE・NOTICEは haas_model/ に同梱します。
+Clearの利用条件は前節のとおりです。
+モデル提供元: https://huggingface.co/dena-ai/Haas-ja-v1.0-dialogue
+ONNX変換版: https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized
+
+### Windows実機検証（2026-12-02）
+
+Windows 11 x64の配布EXEで、Rumble・Haasそれぞれのファイル認識、
+ライブWebSocket、ローリング再認識、Inworld/Clearによるファイル・ライブ前処理を確認済みです。
+HaasはCPU ONNX、Rumbleは従来の実行設定です。日本語サンプル2.0625秒の
+認識結果はHaasが「今日はいい天気だ」、Rumbleが「今日はいい天気だ。」でした。
+ClearのライブUIはEdgeのファイル入力による仮想マイクで検証しました。
+物理マイクの権限や個別音源での精度は別途確認が必要です。
+全回帰テスト66件合格（非推奨API警告3件）。検証の再実行:
+
+```bat
+set PYTHONUTF8=1
+set RUMBLE_TEST_MODEL=haas
+.venv\Scripts\python.exe test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
+set RUMBLE_TEST_MODEL=rumble
+.venv\Scripts\python.exe test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
+.venv\Scripts\python.exe -m pytest tests -q
+```
+
+デスクトップショートカットの切替は `create_shortcut.py --variant haas`、
+旧版への復帰は `create_shortcut.py --variant isolator` です。

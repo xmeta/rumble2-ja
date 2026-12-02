@@ -1,0 +1,18 @@
+{
+  "name": "Rumble 日本語文字起こし",
+  "short_name": "Rumble 文字起こし",
+  "description": "Rumble-2-Flashによるオフライン音声文字起こし",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f6fa",
+  "theme_color": "#101827",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
