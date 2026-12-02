@@ -10,14 +10,10 @@ on:
         description: "Release tag (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
-      bundle_haas:
-        description: "Bundle Haas-ja-v1.0-dialogue ONNX model"
+      bundle_models:
+        description: "Bundle ASR/Isolator model weights into the archive (default: client-only)"
         type: boolean
-        default: true
-      bundle_isolator:
-        description: "Bundle Inworld Voice Isolator models (Apache-2.0)"
-        type: boolean
-        default: true
+        default: false
       bundle_clear:
         description: "Bundle Clear SDK (requires Desert Ant Labs Source-Available License acceptance)"
         type: boolean
@@ -71,14 +67,12 @@ jobs:
         run: |
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
             $tag = "${{ inputs.tag }}"
-            $haas = "${{ inputs.bundle_haas }}"
-            $isolator = "${{ inputs.bundle_isolator }}"
+            $models = "${{ inputs.bundle_models }}"
             $clear = "${{ inputs.bundle_clear }}"
             $draft = "${{ inputs.draft }}"
           } else {
             $tag = "${{ github.ref_name }}"
-            $haas = "true"
-            $isolator = "true"
+            $models = "false"
             $clear = "false"
             $draft = "false"
           }
@@ -86,8 +80,7 @@ jobs:
             throw "Invalid tag format: $tag"
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "bundle_haas=$haas" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "bundle_isolator=$isolator" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "bundle_models=$models" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "bundle_clear=$clear" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
@@ -101,13 +94,7 @@ jobs:
             fastapi "uvicorn[standard]" websockets python-multipart `
             numpy scipy pydantic transformers safetensors sentencepiece `
             huggingface_hub pywebview pythonnet pyinstaller pytest httpx `
-            silero-vad==6.2.1
-          if ("${{ steps.meta.outputs.bundle_haas }}" -eq "true") {
-            .\.venv\Scripts\python.exe -m pip install sherpa-onnx==2.0.1
-          }
-          if ("${{ steps.meta.outputs.bundle_isolator }}" -eq "true") {
-            .\.venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
-          }
+            silero-vad==6.2.1 sherpa-onnx==2.0.1 inworld-voice-isolation==1.0.0
 
       - name: Download FFmpeg (LGPL win64)
         shell: pwsh
@@ -124,14 +111,12 @@ jobs:
           }
           Remove-Item -Recurse -Force ffmpeg.zip, _ffmpeg_tmp
 
-      - name: Download bundled models
+      - name: Download optional bundled models
         shell: pwsh
         run: |
-          .\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Reson8/Rumble-2-Flash', local_dir='model')"
-          if ("${{ steps.meta.outputs.bundle_haas }}" -eq "true") {
+          if ("${{ steps.meta.outputs.bundle_models }}" -eq "true") {
+            .\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Reson8/Rumble-2-Flash', local_dir='model')"
             .\.venv\Scripts\python.exe fetch_haas_model.py
-          }
-          if ("${{ steps.meta.outputs.bundle_isolator }}" -eq "true") {
             .\.venv\Scripts\python.exe fetch_voice_models.py
           }
           if ("${{ steps.meta.outputs.bundle_clear }}" -eq "true") {
@@ -142,14 +127,18 @@ jobs:
       - name: Run unit tests
         shell: pwsh
         run: |
-          .\.venv\Scripts\python.exe -m pytest tests -q
+          if ("${{ steps.meta.outputs.bundle_models }}" -eq "true") {
+            .\.venv\Scripts\python.exe -m pytest tests -q
+          } else {
+            .\.venv\Scripts\python.exe -m pytest tests -q -k "not test_processor_template_uses_rumble_controls_without_internet"
+          }
 
       - name: Build lean Windows executable
         shell: cmd
         env:
           RUMBLE_DIST_DIR: dist_release
           RUMBLE_BUILD_DIR: build_release
-          RUMBLE_BUNDLE_ISOLATOR: ${{ steps.meta.outputs.bundle_isolator == 'true' && '1' || '0' }}
+          RUMBLE_BUNDLE_ISOLATOR: ${{ steps.meta.outputs.bundle_models == 'true' && '1' || '0' }}
           RUMBLE_BUNDLE_CLEAR: ${{ steps.meta.outputs.bundle_clear == 'true' && '1' || '0' }}
         run: |
           call build_lean.cmd
@@ -162,12 +151,18 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build_release, .venv, _tmp, model, haas_model, voice_models, ffmpeg.exe
           Get-PSDrive C
 
-      - name: Package split archives (< 2GB per file) and checksums
+      - name: Package archive (single file if < 1.9GB, else split) and checksums
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path release_assets -Force | Out-Null
           $baseName = "RumbleJapanese-${{ steps.meta.outputs.tag }}-win64.7z"
-          7z a -t7z -mx=5 -v1800m "release_assets\$baseName" "dist_release\RumbleJapanese"
+          $singlePath = "release_assets\$baseName"
+          7z a -t7z -mx=5 $singlePath "dist_release\RumbleJapanese"
+          $size = (Get-Item $singlePath).Length
+          if ($size -gt 1900MB) {
+            Remove-Item $singlePath -Force
+            7z a -t7z -mx=5 -v1800m $singlePath "dist_release\RumbleJapanese"
+          }
           Get-ChildItem release_assets | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
@@ -184,19 +179,19 @@ jobs:
           $notes = @"
           ## Rumble 日本語文字起こし Windows版 ($tag)
 
-          Windows 11 x64 向けローカル音声文字起こしアプリ（PyInstallerビルド・CUDA 12.8対応）です。
+          Windows 11 x64 向けローカル音声文字起こしクライアント（PyInstallerビルド・CUDA 12.8対応）です。
 
           ### インストール・起動方法
-          1. すべての分割アーカイブ（`*.7z.001`, `*.7z.002`, ...）を同じフォルダーにダウンロードします。
-          2. [7-Zip](https://www.7-zip.org/) で `.7z.001` を展開します。
-          3. 展開された `RumbleJapanese\RumbleJapanese.exe` をダブルクリックして起動します（`_internal` や `model` 等と同じフォルダー構成を維持してください）。
+          1. 添付の `.7z` アーカイブ（2GB超で分割されている場合は `.7z.001`, `.7z.002`, ... すべて）をダウンロードします。
+          2. [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します。
+          3. **モデルの取得**:
+             - **Rumble-2-Flash**: 初回文字起こし実行時に自動ダウンロードされます（`%LOCALAPPDATA%\RumbleJapanese\hf_cache`）。
+             - **Haas / Inworld Voice Isolator**: 画面上で各モデルを選ぶと表示されるダウンロードボタンから取得できます（`%LOCALAPPDATA%\RumbleJapanese\models`、SHA-256検証付き）。
 
           ### 同梱構成
-          - Rumble-2-Flash (Apache-2.0) + Silero VAD 6.2.1 (MIT)
-          - FFmpeg win64 LGPL ビルド
-          - Haas-ja-v1.0-dialogue ONNX: ${{ steps.meta.outputs.bundle_haas }}
-          - Inworld Voice Isolator: ${{ steps.meta.outputs.bundle_isolator }}
-          - Clear SDK: ${{ steps.meta.outputs.bundle_clear }}
+          - Silero VAD 6.2.1 (MIT) / FFmpeg win64 LGPL ビルド / PyTorch CUDA 12.8 ランタイム
+          - モデル重みの事前同梱: ${{ steps.meta.outputs.bundle_models }}
+          - Clear SDK 同梱: ${{ steps.meta.outputs.bundle_clear }}
 
           整合性確認用の `SHA256SUMS.txt` も添付しています。
           "@

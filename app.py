@@ -23,8 +23,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from asr_options import TranscriptionOptions
-from haas_engine import HaasEngine, HAAS_MODEL_ID
-from noise_preprocess import INFERENCE_LOCK, model_ready, reduce_file_chunk
+from haas_engine import HaasEngine, HAAS_MODEL_ID, download_haas_model
+from noise_preprocess import INFERENCE_LOCK, download_voice_models, model_ready, reduce_file_chunk
 
 ROOT = Path(__file__).resolve().parent
 MODEL_ID = "Reson8/Rumble-2-Flash"
@@ -81,6 +81,14 @@ in_flight_uploads = 0
 live_gate = {"active": False}
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rumble")
 model_lock = threading.Lock()
+download_lock = threading.Lock()
+model_download_state: dict = {
+    "active": False,
+    "target": None,
+    "state": "idle",
+    "message": "",
+    "error": None,
+}
 
 
 class ModelEngine:
@@ -357,6 +365,8 @@ def manifest():
 @app.get("/api/health")
 def health(model: str = "rumble"):
     selected = haas_engine if model == "haas" else engine
+    with download_lock:
+        dl = dict(model_download_state)
     return {"ok": True, "model": HAAS_MODEL_ID if model == "haas" else MODEL_ID,
             "device": selected.device,
             "model_loaded": selected.model is not None,
@@ -364,7 +374,53 @@ def health(model: str = "rumble"):
             "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
             "clear_available": all((ROOT / "static" / "clear-assets" / f).is_file()
                                    for f in ("clear-studio.tflite", "ClearWeb.wasm", "clear-web.js")),
+            "model_download": dl,
             "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
+
+
+def _run_model_download(name: str) -> None:
+    try:
+        if name == "haas":
+            download_haas_model()
+        elif name == "inworld":
+            download_voice_models()
+        elif name == "rumble":
+            engine.load()
+        with download_lock:
+            model_download_state.update({
+                "active": False,
+                "state": "done",
+                "message": f"{name} モデルの準備が完了しました",
+                "error": None,
+            })
+    except Exception as exc:
+        logger.exception("Model download failed: %s", name)
+        with download_lock:
+            model_download_state.update({
+                "active": False,
+                "state": "error",
+                "message": "モデルのダウンロードに失敗しました",
+                "error": str(exc)[:300],
+            })
+
+
+@app.post("/api/models/{name}/download", status_code=202)
+def start_model_download(name: str):
+    if name not in {"rumble", "haas", "inworld"}:
+        raise HTTPException(400, "指定されたモデルはダウンロード対象外です")
+    with download_lock:
+        if model_download_state["active"]:
+            raise HTTPException(409, "別のモデルをダウンロード中です。完了後に再試行してください")
+        model_download_state.update({
+            "active": True,
+            "target": name,
+            "state": "downloading",
+            "message": f"{name} モデルをダウンロードしています…",
+            "error": None,
+        })
+        snapshot = dict(model_download_state)
+    threading.Thread(target=_run_model_download, args=(name,), name=f"dl-{name}", daemon=True).start()
+    return snapshot
 
 
 @app.post("/api/transcribe", status_code=202)

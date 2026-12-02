@@ -27,13 +27,13 @@ RumbleJapanese/
 └── *_LICENSE.txt / NOTICE    ← 同梱コンポーネントのライセンス
 ```
 
-### GitHub Releases からの入手と展開
+### GitHub Releases からの入手と展開（クライアント単体配布）
 
-GitHub Releases の1ファイル上限（2GB）に収めるため、配布版は7-Zipの分割アーカイブ（`RumbleJapanese-<tag>-win64.7z.001`, `.002`, ...）として公開しています。
+GitHub Releases ではモデル重みを同梱しないクライアント本体（`RumbleJapanese-<tag>-win64.7z`、1.9GB超の場合のみ分割）を公開しています。
 
-1. [Releases](https://github.com/xmeta/rumble2-ja/releases) から該当バージョンの分割ファイルをすべて同じフォルダーに保存します。
-2. 7-Zip で `.7z.001` を展開し、`RumbleJapanese\RumbleJapanese.exe` を実行します。
-3. 必要に応じて添付の `SHA256SUMS.txt` でファイルの整合性を検証してください。
+1. [Releases](https://github.com/xmeta/rumble2-ja/releases) からアーカイブをダウンロードし、7-Zip で展開します（必要に応じて `SHA256SUMS.txt` で検証）。
+2. `RumbleJapanese\RumbleJapanese.exe` を実行します。
+3. **Rumble-2-Flash** は初回実行時に `%LOCALAPPDATA%\RumbleJapanese\hf_cache` へ自動ダウンロードされます。**Haas** や **Inworld Voice Isolator** は画面上で選択時に表示されるダウンロードボタンから `%LOCALAPPDATA%\RumbleJapanese\models` へ取得できます。
 
 Windows 11 x64、WebView2 Runtime、Visual C++ Redistributable x64が必要になる場合があります。
 GPU実行はNVIDIAドライバの対応に依存します。対応しないGPUではCPUモード（`RUMBLE_DEVICE=cpu`）を利用できます。

@@ -85,6 +85,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 <label for="asrModel" class="label">文字起こしモデル</label>
 <select id="asrModel"><option value="rumble" selected>Rumble-2-Flash（多言語・GPU対応）</option><option value="haas">Haas-ja-v1.0-dialogue（日本語会話・CPU）</option></select>
 <div class="asr-help" id="asrModelInfo">Rumbleの認識設定を利用できます。</div>
+<button id="downloadHaasBtn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Haasモデルをダウンロード（約481MB）</button>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
 <p class="muted">通常は「日本語」を選ぶと誤認識を抑えやすくなります。</p>
 <div class="asr-settings" id="noiseReductionPanel">
@@ -99,6 +100,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
   <div class="asr-help" id="noiseReductionInfo" role="status">
     初期設定はOFFです。ONの場合、選択したモデルでノイズ除去します。
   </div>
+  <button id="downloadInworldBtn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Inworldモデルをダウンロード（約300MB）</button>
   <label class="option" id="clearAgreementRow" hidden><input type="checkbox" id="asrClearAgreement">
     Clearのライセンスと月次利用確認の通信を理解し、使用に同意する
   </label>
@@ -167,10 +169,39 @@ function updateAsrModel(){
   $('asrModelInfo').textContent=haas?'日本語専用・CPU推論。Rumble専用の詳細設定は適用されません。':'Rumbleの認識設定を利用できます。';
 }
 function modelHealth(){return '/api/health?model='+encodeURIComponent($('asrModel').value);}
+let modelDlTimer=null;
+function syncModelButtons(d){
+  const dl=d.model_download||{};
+  const haasSelected=$('asrModel').value==='haas';
+  $('downloadHaasBtn').hidden=!(haasSelected&&!d.haas_available);
+  $('downloadHaasBtn').disabled=!!dl.active||busy;
+  if(haasSelected&&!d.haas_available){
+    $('asrModelInfo').textContent=(dl.active&&dl.target==='haas')?'Haasモデルをダウンロードしています…':'Haasモデルが未配置です。下のボタンからダウンロードできます。';
+  }
+  const inworldSelected=$('asrNoiseModel').value==='inworld';
+  $('downloadInworldBtn').hidden=!(inworldSelected&&!d.noise_reduction_available);
+  $('downloadInworldBtn').disabled=!!dl.active||busy;
+  if(inworldSelected&&!d.noise_reduction_available){
+    $('noiseReductionInfo').textContent=(dl.active&&dl.target==='inworld')?'Inworldモデルをダウンロードしています…':'Inworldモデルが未配置です。下のボタンからダウンロードできます。';
+  }
+  if(dl.state==='error'&&dl.error) error('モデル取得エラー: '+dl.error);
+  if(!dl.active&&modelDlTimer){clearInterval(modelDlTimer);modelDlTimer=null;if(dl.state==='done'){updateAsrModel();noiseSettings();}}
+}
+async function triggerModelDownload(name){
+  error('');
+  try{
+    await request('/api/models/'+name+'/download',{method:'POST'});
+    const refresh=()=>fetch(modelHealth()).then(r=>r.json()).then(syncModelButtons).catch(()=>{});
+    await refresh();
+    if(!modelDlTimer) modelDlTimer=setInterval(refresh,1500);
+  }catch(e){error(e.message);}
+}
+$('downloadHaasBtn').onclick=()=>triggerModelDownload('haas');
+$('downloadInworldBtn').onclick=()=>triggerModelDownload('inworld');
 $('asrModel').addEventListener('change',()=>{
   updateAsrModel();
   fetch(modelHealth()).then(r=>r.json()).then(d=>{
-    if($('asrModel').value==='haas'&&!d.haas_available)$('asrModelInfo').textContent='Haasモデルが未配置です。fetch_haas_model.py を実行してください。';
+    syncModelButtons(d);
     $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
   }).catch(()=>{});
 });
@@ -267,8 +298,7 @@ $('download').onclick=()=>{
 };
 fetch(modelHealth()).then(r=>r.json()).then(d=>{
   $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
-  if(!d.noise_reduction_available && $('asrNoiseModel').value==='inworld')
-    $('noiseReductionInfo').textContent='Inworldモデルが未配置です。READMEを確認してください。';
+  syncModelButtons(d);
   if(!d.clear_available){
     $('asrNoiseModel').querySelector('option[value="clear"]').disabled=true;
     if($('asrNoiseModel').value==='clear')$('noiseReductionInfo').textContent='Clearモデルが未配置です。prepare_clear_runtime.pyを実行してください。';

@@ -56,12 +56,46 @@ class NoiseReductionError(RuntimeError):
     """User-visible, never silently bypasses requested isolation."""
 
 
+def user_voice_model_dir() -> Path:
+    override = os.environ.get("RUMBLE_MODEL_HOME")
+    if override:
+        return Path(override) / "voice_models"
+    base = os.getenv("LOCALAPPDATA")
+    if base:
+        return Path(base) / "RumbleJapanese" / "models" / "voice_models"
+    return Path.home() / ".cache" / "rumble-japanese" / "models" / "voice_models"
+
+
 def model_directory() -> Path:
-    return Path(os.environ.get("RUMBLE_APP_HOME", Path(__file__).resolve().parent)) / "voice_models"
+    bundled = Path(os.environ.get("RUMBLE_APP_HOME", Path(__file__).resolve().parent)) / "voice_models"
+    if bundled.is_dir() and any((bundled / name).is_file() for name in MODEL_NAMES.values()):
+        return bundled
+    user_dir = user_voice_model_dir()
+    if user_dir.is_dir() and any((user_dir / name).is_file() for name in MODEL_NAMES.values()):
+        return user_dir
+    return bundled
 
 
 def model_ready(mode: str) -> bool:
     return mode in MODEL_NAMES and (model_directory() / MODEL_NAMES[mode]).is_file()
+
+
+def download_voice_models(target_dir: Path | None = None) -> Path:
+    from huggingface_hub import hf_hub_download
+    from inworld.voice_isolation.registry import MODELS
+
+    destination = target_dir if target_dir is not None else user_voice_model_dir()
+    destination.mkdir(parents=True, exist_ok=True)
+    for mode, reg_name in (("offline", "voice-isolator-v1"), ("streaming", "voice-isolator-v1-realtime")):
+        metadata = MODELS[reg_name]
+        location = Path(hf_hub_download(
+            repo_id=metadata["repo_id"],
+            filename=metadata["filename"],
+            revision=metadata["revision"],
+            local_dir=str(destination),
+        ))
+        verify_model_checksum(location, mode)
+    return destination
 
 
 def _check_input(audio: np.ndarray) -> np.ndarray:

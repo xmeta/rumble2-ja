@@ -166,3 +166,13 @@ def test_ffmpeg_protocol_whitelist_and_queue_guard(monkeypatch, tmp_path):
     finally:
         with server.jobs_lock:
             server.in_flight_uploads = prev
+
+
+def test_model_download_api_validation():
+    import app as server
+
+    client = TestClient(server.app)
+    health = client.get("/api/health").json()
+    assert "model_download" in health
+    assert health["model_download"]["state"] in {"idle", "done", "error", "downloading"}
+    assert client.post("/api/models/unknown/download").status_code == 400
