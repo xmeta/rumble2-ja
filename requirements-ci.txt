@@ -1,0 +1,12 @@
+fastapi
+uvicorn[standard]
+websockets
+python-multipart
+numpy
+scipy
+pydantic
+httpx
+huggingface_hub
+pytest
+silero-vad==6.2.1
+inworld-voice-isolation==1.0.0
