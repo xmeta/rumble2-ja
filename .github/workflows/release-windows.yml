@@ -240,7 +240,7 @@ jobs:
           1. 添付の `.7z` アーカイブ（2GB超で分割されている場合は `.7z.001`, `.7z.002`, ... すべて）をダウンロードします。
           2. [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します。
           3. **モデルの取得**:
-             - **Rumble-2-Flash**: 初回文字起こし実行時に自動ダウンロードされます（`%LOCALAPPDATA%\RumbleJapanese\hf_cache`）。
+             - **Rumble-2-Flash**: 画面上のダウンロードボタンから取得します（約1.03GB、`%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash`）。
              - **Haas / Inworld Voice Isolator**: 画面上で各モデルを選ぶと表示されるダウンロードボタンから取得できます（`%LOCALAPPDATA%\RumbleJapanese\models`、SHA-256検証付き）。
 
           ### 同梱構成

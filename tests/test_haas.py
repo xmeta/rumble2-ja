@@ -31,7 +31,7 @@ def test_health_and_api_validation():
 
 
 def test_engine_lazy_reuse(monkeypatch, tmp_path):
-    engine = HaasEngine(tmp_path)
+    engine = HaasEngine(tmp_path, fallback_dir=tmp_path / "empty-cache")
     assert not engine.available()
     with pytest.raises(RuntimeError):
         engine.load()

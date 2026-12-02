@@ -33,7 +33,9 @@ GitHub Releases ではモデル重みを同梱しないクライアント本体�
 
 1. [Releases](https://github.com/xmeta/rumble2-ja/releases) からアーカイブをダウンロードし、7-Zip で展開します（必要に応じて `SHA256SUMS.txt` で検証）。
 2. `RumbleJapanese\RumbleJapanese.exe` を実行します。
-3. **Rumble-2-Flash** は初回実行時に `%LOCALAPPDATA%\RumbleJapanese\hf_cache` へ自動ダウンロードされます。**Haas** や **Inworld Voice Isolator** は画面上で選択時に表示されるダウンロードボタンから `%LOCALAPPDATA%\RumbleJapanese\models` へ取得できます。
+3. **Rumble-2-Flash** はモデル選択欄の「Rumble-2-Flashモデルをダウンロード（約1.03GB）」を押して `%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash` へ取得します。ダウンロード完了後に認識開始ボタンが有効になり、推論時はローカルファイルのみを使います。取得失敗時はボタンから再試行できます。既存の完全な同梱モデルや対応するキャッシュも利用します。**Haas** や **Inworld Voice Isolator** は画面上で選択時に表示されるダウンロードボタンから `%LOCALAPPDATA%\RumbleJapanese\models` へ取得できます。
+
+v0.1.1 では空のキャッシュからの実ダウンロード（15ファイル）、GPUによる日本語ファイル認識、再読み込み後の取得済み判定をWindows上のブラウザで確認しました。再検証は `\.venv\Scripts\python.exe tests\integration\test_rumble_download_browser.py` で実行できます（Playwrightとネット接続が必要です）。
 
 Windows 11 x64、WebView2 Runtime、Visual C++ Redistributable x64が必要になる場合があります。
 GPU実行はNVIDIAドライバの対応に依存します。対応しないGPUではCPUモード（`RUMBLE_DEVICE=cpu`）を利用できます。
