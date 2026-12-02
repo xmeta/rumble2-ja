@@ -4,8 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from asr_options import TranscriptionOptions
-from app import app, MODEL_SOURCE
-from pathlib import Path
+from app import app, rumble_model_dir
 
 
 def test_model_defaults_remain_stable():
@@ -63,9 +62,10 @@ def test_processor_template_uses_rumble_controls_without_internet():
     # Processor assets are packaged with the EXE. No weights/GPU needed.
     from transformers import AutoProcessor
 
-    processor = AutoProcessor.from_pretrained(
-        str(Path(MODEL_SOURCE)), local_files_only=True,
-    )
+    source = rumble_model_dir()
+    if source is None:
+        pytest.skip("Rumble model is not installed")
+    processor = AutoProcessor.from_pretrained(str(source), local_files_only=True)
     audio = np.zeros(16000, dtype=np.float32)
     options = TranscriptionOptions.parse(
         filler=True, verbatim=True, digits=False,

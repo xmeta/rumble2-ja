@@ -30,12 +30,10 @@ from security import (
 )
 from haas_engine import HaasEngine, HAAS_MODEL_ID, download_haas_model
 from noise_preprocess import INFERENCE_LOCK, download_voice_models, model_ready, reduce_file_chunk
+from rumble_model import MODEL_ID, MISSING_MODEL, download_rumble_model, resolved_dir as rumble_model_dir
 
 ROOT = bundle_root()
-MODEL_ID = "Reson8/Rumble-2-Flash"
 APP_HOME = app_home()
-LOCAL_MODEL = APP_HOME / "model"
-MODEL_SOURCE = str(LOCAL_MODEL) if LOCAL_MODEL.is_dir() else MODEL_ID
 CHUNK_SECONDS = 24
 MAX_AUDIO_SECONDS = 3 * 60 * 60
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
@@ -105,6 +103,9 @@ class ModelEngine:
         with model_lock:
             if self.model is not None:
                 return
+            source = rumble_model_dir()
+            if source is None:
+                raise RuntimeError(MISSING_MODEL)
             import torch
             from transformers import AutoModelForMultimodalLM, AutoProcessor
 
@@ -117,10 +118,10 @@ class ModelEngine:
             device = "cuda" if use_cuda else "cpu"
             dtype = torch.float16 if use_cuda else torch.float32
             logger.info("Loading model %s on %s (%s)", MODEL_ID, device, dtype)
-            self.processor = AutoProcessor.from_pretrained(MODEL_SOURCE, local_files_only=LOCAL_MODEL.is_dir())
+            self.processor = AutoProcessor.from_pretrained(str(source), local_files_only=True)
             try:
                 model = AutoModelForMultimodalLM.from_pretrained(
-                    MODEL_SOURCE, dtype=dtype, attn_implementation="sdpa", local_files_only=LOCAL_MODEL.is_dir()
+                    str(source), dtype=dtype, attn_implementation="sdpa", local_files_only=True
                 )
                 self.model = model.to(device).eval()
                 self.device = "NVIDIA GPU (FP16)" if use_cuda else "CPU (FP32)"
@@ -171,6 +172,13 @@ def select_engine(options: TranscriptionOptions, language: str):
             raise ValueError("Haasは日本語専用です")
         return haas_engine
     return engine
+
+
+def select_live_engine(options: TranscriptionOptions, language: str):
+    recognizer = select_engine(options, language)
+    if options.model == "rumble" and recognizer.model is None and rumble_model_dir() is None:
+        raise ValueError(MISSING_MODEL)
+    return recognizer
 
 
 def convert_to_wav(source: Path, destination: Path,
@@ -333,6 +341,7 @@ def health(model: str = "rumble"):
     return {"ok": True, "model": HAAS_MODEL_ID if model == "haas" else MODEL_ID,
             "device": selected.device,
             "model_loaded": selected.model is not None,
+            "rumble_available": rumble_model_dir() is not None,
             "haas_available": haas_engine.available(),
             "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
             "clear_available": all((ROOT / "static" / "clear-assets" / f).is_file()
@@ -348,7 +357,7 @@ def _run_model_download(name: str) -> None:
         elif name == "inworld":
             download_voice_models()
         elif name == "rumble":
-            engine.load()
+            download_rumble_model()
         with download_lock:
             model_download_state.update({
                 "active": False,
@@ -427,6 +436,8 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
                 out.write(chunk)
         if not size:
             raise HTTPException(400, "空のファイルです")
+        if options.model == "rumble" and engine.model is None and rumble_model_dir() is None:
+            raise HTTPException(409, MISSING_MODEL)
         job = Job(id=uuid.uuid4().hex, name=filename, language=language,
                   source=source, directory=directory, options=options)
         with jobs_lock:
@@ -468,4 +479,4 @@ def cancel_job(job_id: str):
 
 # A single live capture session is mutually exclusive with queued file jobs.
 from live import install_live_routes
-install_live_routes(app, engine, jobs, jobs_lock, live_gate, select_engine=select_engine)
+install_live_routes(app, engine, jobs, jobs_lock, live_gate, select_engine=select_live_engine)

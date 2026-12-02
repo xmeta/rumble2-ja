@@ -33,11 +33,11 @@
   }
   function updateControls() {
     const active = state !== 'idle';
-    liveStart.disabled = active || busy;
+    liveStart.disabled = active || busy || recognitionBlocked();
     liveStop.disabled = !['capturing','starting'].includes(state);
     $('asrNoiseReduction').disabled = active || busy;
     $('start').hidden = mode === 'live';
-    $('start').disabled = busy || !selectedFile;
+    $('start').disabled = busy || !selectedFile || recognitionBlocked();
     $('copy').disabled = !$('result').value;
     $('download').disabled = !$('result').value;
   }
@@ -151,7 +151,6 @@
     state = 'idle';
     finishingUi = false;
     setBusy(false);
-    updateAsrModel();
     updateControls();
     if (failedMessage) {
       setLiveStatus('停止しました');
@@ -161,9 +160,7 @@
       setLiveStatus('ライブ認識が終了しました');
       status('文字起こし完了', 100);
     }
-    fetch(modelHealth()).then(response => response.json())
-      .then(data => { if (data.model_loaded) $('device').textContent = '実行環境: ' + data.device; })
-      .catch(() => {});
+    refreshModelHealth().catch(() => {});
   }
 
   function socketMessage(event) {
@@ -242,7 +239,7 @@
   }
 
   async function beginLive() {
-    if (state !== 'idle' || busy) return;
+    if (state !== 'idle' || busy || recognitionBlocked()) return;
     state = 'starting';
     stopAsked = false;
     committedParts = [];
