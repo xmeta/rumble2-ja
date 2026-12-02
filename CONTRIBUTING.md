@@ -12,10 +12,18 @@
    git checkout -b fix/your-topic
    ```
 3. **変更とローカル確認を行う**
-   ```bash
-   python -m py_compile src/*.py packaging/*.py scripts/*.py tests/*.py tests/integration/*.py
-   pytest tests -q
-   ```
+   - Python 構文チェック（Windows PowerShell / CMD・Linux 両対応）：
+     ```bash
+     python -m compileall -q src packaging scripts tests
+     ```
+   - 軽量テスト（CI 相当・モデル資産不要）：
+     ```bash
+     pytest tests -q -k "not test_processor_template_uses_rumble_controls_without_internet"
+     ```
+   - フルテスト（`model/` またはキャッシュ済みモデル資産・`transformers` 導入環境向け）：
+     ```bash
+     pytest tests -q
+     ```
 4. **Pull Request を作成する**
    - 本文に `Closes #<Issue番号>` を記載して PR を作成します。
 5. **CI の通過を確認してマージする**

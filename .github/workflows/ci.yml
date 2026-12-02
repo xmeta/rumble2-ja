@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: "3.13"
           cache: "pip"
+          cache-dependency-path: "requirements-ci.txt"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -32,13 +33,11 @@ jobs:
       - name: Install Python test dependencies (CPU)
         run: |
           python -m pip install --upgrade pip
-          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install fastapi "uvicorn[standard]" websockets python-multipart \
-            numpy scipy pydantic httpx pytest silero-vad==6.2.1 inworld-voice-isolation==1.0.0
+          pip install -r requirements-ci.txt
 
       - name: Check Python syntax
         run: |
-          python -m py_compile src/*.py packaging/*.py scripts/*.py tests/*.py tests/integration/*.py
+          python -m compileall -q src packaging scripts tests
 
       - name: Check frontend JavaScript syntax
         run: |
@@ -46,6 +45,7 @@ jobs:
           node --check static/live.js
           node --check static/clear-integration.js
           node --check static/mic-worklet.js
+          node --check static/sw.js
 
       - name: Run unit tests
         run: |
