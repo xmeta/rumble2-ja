@@ -19,8 +19,9 @@ from fastapi import WebSocket
 from scipy.signal import resample_poly
 from speech_vad import SileroSpeechSegmenter, SAMPLE_RATE
 from rolling_asr import RollingRecognizer
-from asr_options import TranscriptionOptions
-from noise_preprocess import LiveNoiseReducer, NoiseReductionError, model_ready
+from asr_options import LANGUAGES, TranscriptionOptions
+from noise_preprocess import LiveNoiseReducer, model_ready
+from security import is_allowed_fetch_site, is_allowed_host, is_allowed_origin
 from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger("rumble.live")
@@ -233,29 +234,17 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
 
     @app.websocket("/api/live")
     async def stream_socket(ws: WebSocket):
-        from urllib.parse import urlparse
         allowed_port = getattr(ws.app.state, "allowed_port", None)
         host = ws.headers.get("host", "")
-        if host:
-            parsed_host = urlparse("http://" + host.strip())
-            if parsed_host.hostname not in {"127.0.0.1", "localhost", "testserver"} or (
-                allowed_port is not None and parsed_host.port != allowed_port
-            ):
-                await ws.close(code=1008, reason="許可されていないHostヘッダーです")
-                return
-        fetch_site = ws.headers.get("sec-fetch-site", "").lower()
-        if fetch_site and fetch_site not in {"same-origin", "none"}:
+        if host and not is_allowed_host(host, allowed_port):
+            await ws.close(code=1008, reason="許可されていないHostヘッダーです")
+            return
+        if not is_allowed_fetch_site(ws.headers.get("sec-fetch-site")):
             await ws.close(code=1008, reason="クロスサイト接続は許可されていません")
             return
-        origin = ws.headers.get("origin", "")
-        if origin:
-            parsed = urlparse(origin)
-            if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "localhost"}:
-                await ws.close(code=1008, reason="接続元を確認できません")
-                return
-            if allowed_port is not None and parsed.port != allowed_port:
-                await ws.close(code=1008, reason="接続元ポートが一致しません")
-                return
+        if not is_allowed_origin(ws.headers.get("origin"), allowed_port):
+            await ws.close(code=1008, reason="接続元を確認できません")
+            return
 
         await ws.accept()
         active = False
@@ -276,7 +265,7 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
 
         try:
             start = await asyncio.wait_for(ws.receive_json(), timeout=10)
-            if start.get("type") != "start" or start.get("language") not in {"auto", "ja", "en", "zh", "ko"}:
+            if start.get("type") != "start" or start.get("language") not in LANGUAGES:
                 raise LiveError("開始リクエストが不正です")
             sample_rate = start.get("sample_rate")
             if type(sample_rate) is not int:

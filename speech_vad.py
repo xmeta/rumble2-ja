@@ -6,7 +6,6 @@ finishes after sustained non-speech. There is a hard 5-second ASR window limit.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
 import numpy as np

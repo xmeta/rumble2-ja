@@ -1,0 +1,164 @@
+'use strict';
+const $=id=>document.getElementById(id);
+let selectedFile=null, recorder=null, micStream=null, parts=[], recordingStart=0, clock=null, jobId=null, polling=null, previewUrl=null, busy=false, clearCancelRequested=false;
+function noiseSettings(){
+  const enabled=$('asrNoiseReduction').checked;
+  const clear=$('asrNoiseModel').value==='clear';
+  $('clearAgreementRow').hidden=!clear;
+  $('clearLicenseNote').hidden=!clear;
+  if(!enabled) $('noiseReductionInfo').textContent='ノイズ除去OFF：従来どおり音声をそのまま認識します。';
+  else if(clear) $('noiseReductionInfo').textContent='Clearは約49MBのモデルをブラウザで実行します。録音は10分まで。ライブは約2秒単位で処理するため遅延があります。';
+  else $('noiseReductionInfo').textContent='Inworldは48kHzでノイズ除去します。VRAMが10GiB以下ならCPUで処理し、時間がかかる場合があります。';
+}
+function validateClear(){
+  if($('asrNoiseReduction').checked && $('asrNoiseModel').value==='clear' && !$('asrClearAgreement').checked)
+    throw Error('Clearの利用条件とライセンス確認の通信について確認し、同意欄をチェックしてください。');
+}
+$('asrNoiseReduction').addEventListener('change',noiseSettings);
+$('asrNoiseModel').addEventListener('change',noiseSettings);
+noiseSettings();
+function error(msg){$('error').textContent=msg||'';}
+function status(msg, pct){$('statusText').textContent=msg;$('progressValue').textContent=pct+'%';$('bar').style.width=pct+'%';}
+function updateAsrModel(){
+  const haas=$('asrModel').value==='haas';
+  if(haas)$('language').value='ja';
+  $('language').disabled=busy||haas;
+  for(const id of ['asrFiller','asrVerbatim','asrDigits','asrFinalPass','asrVocabulary'])$(id).disabled=busy||haas;
+  $('asrModelInfo').textContent=haas?'日本語専用・CPU推論。Rumble専用の詳細設定は適用されません。':'Rumbleの認識設定を利用できます。';
+}
+function modelHealth(){return '/api/health?model='+encodeURIComponent($('asrModel').value);}
+let modelDlTimer=null;
+function syncModelButtons(d){
+  const dl=d.model_download||{};
+  const haasSelected=$('asrModel').value==='haas';
+  $('downloadHaasBtn').hidden=!(haasSelected&&!d.haas_available);
+  $('downloadHaasBtn').disabled=!!dl.active||busy;
+  if(haasSelected&&!d.haas_available){
+    $('asrModelInfo').textContent=(dl.active&&dl.target==='haas')?'Haasモデルをダウンロードしています…':'Haasモデルが未配置です。下のボタンからダウンロードできます。';
+  }
+  const inworldSelected=$('asrNoiseModel').value==='inworld';
+  $('downloadInworldBtn').hidden=!(inworldSelected&&!d.noise_reduction_available);
+  $('downloadInworldBtn').disabled=!!dl.active||busy;
+  if(inworldSelected&&!d.noise_reduction_available){
+    $('noiseReductionInfo').textContent=(dl.active&&dl.target==='inworld')?'Inworldモデルをダウンロードしています…':'Inworldモデルが未配置です。下のボタンからダウンロードできます。';
+  }
+  if(dl.state==='error'&&dl.error) error('モデル取得エラー: '+dl.error);
+  if(!dl.active&&modelDlTimer){clearInterval(modelDlTimer);modelDlTimer=null;if(dl.state==='done'){updateAsrModel();noiseSettings();}}
+}
+async function triggerModelDownload(name){
+  error('');
+  try{
+    await request('/api/models/'+name+'/download',{method:'POST'});
+    const refresh=()=>fetch(modelHealth()).then(r=>r.json()).then(syncModelButtons).catch(()=>{});
+    await refresh();
+    if(!modelDlTimer) modelDlTimer=setInterval(refresh,1500);
+  }catch(e){error(e.message);}
+}
+$('downloadHaasBtn').onclick=()=>triggerModelDownload('haas');
+$('downloadInworldBtn').onclick=()=>triggerModelDownload('inworld');
+$('asrModel').addEventListener('change',()=>{
+  updateAsrModel();
+  fetch(modelHealth()).then(r=>r.json()).then(d=>{
+    syncModelButtons(d);
+    $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
+  }).catch(()=>{});
+});
+updateAsrModel();
+function setBusy(v){busy=v;$('asrModel').disabled=v;$('asrNoiseReduction').disabled=v;$('asrNoiseModel').disabled=v;$('asrClearAgreement').disabled=v;$('start').disabled=v||!selectedFile;$('cancel').disabled=!v;$('fileInput').disabled=v;$('record').disabled=v||!!recorder;updateAsrModel();}
+function chooseFile(file){if(!file)return;selectedFile=file;$('fileName').textContent=file.name;$('start').disabled=busy;$('duration').textContent='';error('');}
+function tab(which){const mic=which==='mic';$('filePane').hidden=mic;$('micPane').hidden=!mic;$('tabFile').classList.toggle('active',!mic);$('tabMic').classList.toggle('active',mic);$('tabFile').setAttribute('aria-selected',String(!mic));$('tabMic').setAttribute('aria-selected',String(mic));}
+$('tabFile').onclick=()=>tab('file');$('tabMic').onclick=()=>tab('mic');
+$('fileInput').onchange=e=>chooseFile(e.target.files[0]);
+const drop=$('drop');
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag');};
+drop.ondragleave=()=>drop.classList.remove('drag');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');if(!busy)chooseFile(e.dataTransfer.files[0]);};
+$('record').onclick=async()=>{
+  error('');
+  try{
+    micStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const formats=['audio/webm;codecs=opus','audio/webm','audio/mp4'];
+    const mime=formats.find(f=>MediaRecorder.isTypeSupported(f))||'';
+    recorder=new MediaRecorder(micStream,mime?{mimeType:mime}:undefined);
+    parts=[];recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};
+    recorder.onstop=()=>{
+      const type=recorder.mimeType||'audio/webm';
+      const ext=type.includes('mp4')?'m4a':'webm';
+      const blob=new Blob(parts,{type});
+      chooseFile(new File([blob],`recording-${new Date().toISOString().replace(/[:.]/g,'-')}.${ext}`,{type}));
+      if(previewUrl)URL.revokeObjectURL(previewUrl);
+      previewUrl=URL.createObjectURL(blob);
+      $('preview').src=previewUrl;$('preview').style.display='block';
+      micStream.getTracks().forEach(t=>t.stop());
+      micStream=null;recorder=null;
+      $('record').disabled=false;
+      $('recordStatus').textContent='録音完了。文字起こしを開始できます。';
+    };
+    recorder.start(250);recordingStart=Date.now();
+    $('record').disabled=true;$('stop').disabled=false;
+    clock=setInterval(()=>{$('recordStatus').textContent=`録音中… ${Math.floor((Date.now()-recordingStart)/1000)}秒`;},300);
+  }catch(e){error('マイクを利用できません: '+e.message);}
+};
+$('stop').onclick=()=>{if(recorder&&recorder.state==='recording'){clearInterval(clock);recorder.stop();$('stop').disabled=true;}};
+async function request(path, options){const response=await fetch(path,options);let data;try{data=await response.json();}catch{throw Error('サーバー応答を読み取れません');}if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:`HTTP ${response.status}`);return data;}
+async function poll(){
+  if(!jobId)return;
+  try{
+    const info=await request('/api/jobs/'+jobId);
+    status(info.message,info.progress);
+    if(info.duration!=null)$('duration').textContent=(info.duration/60).toFixed(1)+' 分';
+    if(info.text)$('result').value=info.text;
+    if(['done','error','cancelled'].includes(info.state)){
+      clearInterval(polling);polling=null;setBusy(false);
+      if(info.error)error(info.error);
+      if(info.state==='cancelled')error('処理を中止しました。');
+      $('copy').disabled=!$('result').value;$('download').disabled=!$('result').value;
+      jobId=null;
+      fetch(modelHealth()).then(r=>r.json()).then(d=>{if(d.model_loaded)$('device').textContent='実行環境: '+d.device;}).catch(()=>{});
+    }
+  }catch(e){clearInterval(polling);polling=null;setBusy(false);error('状態の確認に失敗しました: '+e.message);}
+}
+$('start').onclick=async()=>{
+  if(!selectedFile||busy)return;
+  error('');$('result').value='';$('copy').disabled=true;$('download').disabled=true;
+  setBusy(true);status('ファイルを送信しています',0);
+  try{
+    validateClear();
+    clearCancelRequested=false;
+    const useClear=$('asrNoiseReduction').checked && $('asrNoiseModel').value==='clear';
+    let upload=selectedFile;
+    if(useClear){
+      const m=await import('/static/clear-integration.js');
+      upload=await m.enhanceFileWithClear(
+        selectedFile, (msg,pct)=>status(msg,pct),
+        ()=>clearCancelRequested
+      );
+    }
+    if(clearCancelRequested) throw Error('処理を中止しました');
+    const data=new FormData();data.append('audio',upload,upload.name);data.append('language',$('language').value);data.append('model',$('asrModel').value);
+    data.append('filler',String($('asrFiller').checked));
+    data.append('verbatim',String($('asrVerbatim').checked));
+    data.append('digits',String($('asrDigits').checked));
+    data.append('final_pass',String($('asrFinalPass').checked));
+    data.append('vocabulary',$('asrVocabulary').value);
+    data.append('noise_reduction',String($('asrNoiseReduction').checked && $('asrNoiseModel').value==='inworld'));
+    const response=await request('/api/transcribe',{method:'POST',body:data});
+    jobId=response.job_id;await poll();if(jobId)polling=setInterval(poll,900);
+  }catch(e){error(e.message);setBusy(false);status('エラー',0);}
+};
+$('cancel').onclick=async()=>{if(jobId)try{await request('/api/jobs/'+jobId+'/cancel',{method:'POST'});$('cancel').disabled=true;}catch(e){error(e.message);}else clearCancelRequested=true;};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('result').value);$('copy').textContent='コピーしました';setTimeout(()=>$('copy').textContent='テキストをコピー',1600);}catch(e){error('コピーに失敗しました: '+e.message);}};
+$('download').onclick=()=>{
+ const blob=new Blob([$('result').value],{type:'text/plain;charset=utf-8'});
+ const url=URL.createObjectURL(blob),link=document.createElement('a');
+ link.href=url;link.download=(selectedFile?.name||'recording').replace(/\.[^.]+$/,'')+'.txt';
+ document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+fetch(modelHealth()).then(r=>r.json()).then(d=>{
+  $('device').textContent=d.model_loaded?'実行環境: '+d.device:'モデル: 初回実行時に準備';
+  syncModelButtons(d);
+  if(!d.clear_available){
+    $('asrNoiseModel').querySelector('option[value="clear"]').disabled=true;
+    if($('asrNoiseModel').value==='clear')$('noiseReductionInfo').textContent='Clearモデルが未配置です。prepare_clear_runtime.pyを実行してください。';
+  }
+}).catch(()=>$('device').textContent='ローカルサーバーに接続できません');

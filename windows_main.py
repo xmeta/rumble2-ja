@@ -1,7 +1,6 @@
 """Windows-native GUI entrypoint. Bundled by PyInstaller, no WSL required."""
 from __future__ import annotations
 
-import logging
 import multiprocessing
 import os
 import socket
@@ -9,7 +8,6 @@ import sys
 import threading
 import time
 import traceback
-import webbrowser
 from pathlib import Path
 
 def app_directory() -> Path:

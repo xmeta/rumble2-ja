@@ -14,14 +14,11 @@ HAAS_FILES = ("encoder.quantized.onnx", "encoder.data", "decoder.onnx",
               "joiner.onnx", "tokens.txt", "LICENSE", "NOTICE", "README.md")
 
 
+from paths import user_model_subdir
+
+
 def user_haas_model_dir() -> Path:
-    override = os.environ.get("RUMBLE_MODEL_HOME")
-    if override:
-        return Path(override) / "haas_model"
-    base = os.getenv("LOCALAPPDATA")
-    if base:
-        return Path(base) / "RumbleJapanese" / "models" / "haas_model"
-    return Path.home() / ".cache" / "rumble-japanese" / "models" / "haas_model"
+    return user_model_subdir("haas_model")
 
 
 def download_haas_model(target_dir: Path | None = None) -> Path:

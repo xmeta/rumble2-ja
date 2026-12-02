@@ -100,7 +100,10 @@ def test_security_headers_and_host_origin_checks():
     assert res.headers.get("x-content-type-options") == "nosniff"
     assert res.headers.get("x-frame-options") == "DENY"
     assert res.headers.get("referrer-policy") == "no-referrer"
-    assert "default-src 'self'" in res.headers.get("content-security-policy", "")
+    csp = res.headers.get("content-security-policy", "")
+    assert "default-src 'self'" in csp
+    assert "script-src 'self' 'wasm-unsafe-eval'" in csp
+    assert client.get("/static/app.js").status_code == 200
 
     assert client.get("/api/health", headers={"host": "example.com:18765"}).status_code == 403
     assert client.post(

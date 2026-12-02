@@ -8,6 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 MAX_VOCABULARY_CHARS = 300
+LANGUAGES = {
+    "auto": None,
+    "ja": "Japanese",
+    "en": "English",
+    "zh": "Chinese",
+    "ko": "Korean",
+}
 
 
 @dataclass(frozen=True)

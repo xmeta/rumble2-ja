@@ -56,18 +56,15 @@ class NoiseReductionError(RuntimeError):
     """User-visible, never silently bypasses requested isolation."""
 
 
+from paths import app_home, user_model_subdir
+
+
 def user_voice_model_dir() -> Path:
-    override = os.environ.get("RUMBLE_MODEL_HOME")
-    if override:
-        return Path(override) / "voice_models"
-    base = os.getenv("LOCALAPPDATA")
-    if base:
-        return Path(base) / "RumbleJapanese" / "models" / "voice_models"
-    return Path.home() / ".cache" / "rumble-japanese" / "models" / "voice_models"
+    return user_model_subdir("voice_models")
 
 
 def model_directory() -> Path:
-    bundled = Path(os.environ.get("RUMBLE_APP_HOME", Path(__file__).resolve().parent)) / "voice_models"
+    bundled = app_home() / "voice_models"
     if bundled.is_dir() and any((bundled / name).is_file() for name in MODEL_NAMES.values()):
         return bundled
     user_dir = user_voice_model_dir()

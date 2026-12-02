@@ -1,7 +1,6 @@
 """Rumble-2-Flash Japanese local transcription server (WSL2 / Windows)."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import shutil
@@ -17,26 +16,30 @@ from pathlib import Path
 from typing import Iterator
 
 import numpy as np
-from urllib.parse import urlparse
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from asr_options import TranscriptionOptions
+from asr_options import LANGUAGES, TranscriptionOptions
+from paths import app_home
+from security import (
+    SECURITY_HEADERS,
+    STATE_CHANGING_METHODS,
+    is_allowed_fetch_site,
+    is_allowed_host,
+    is_allowed_origin,
+)
 from haas_engine import HaasEngine, HAAS_MODEL_ID, download_haas_model
 from noise_preprocess import INFERENCE_LOCK, download_voice_models, model_ready, reduce_file_chunk
 
 ROOT = Path(__file__).resolve().parent
 MODEL_ID = "Reson8/Rumble-2-Flash"
-APP_HOME = Path(os.environ.get("RUMBLE_APP_HOME", ROOT))
+APP_HOME = app_home()
 LOCAL_MODEL = APP_HOME / "model"
 MODEL_SOURCE = str(LOCAL_MODEL) if LOCAL_MODEL.is_dir() else MODEL_ID
 CHUNK_SECONDS = 24
 MAX_AUDIO_SECONDS = 3 * 60 * 60
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_QUEUE = 3
-PORT = 18765
-LANGUAGES = {"auto": None, "ja": "Japanese", "en": "English", "zh": "Chinese", "ko": "Korean"}
 EXTENSIONS = {".wav", ".mp3", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".flac", ".webm", ".wma", ".mov", ".mkv"}
 logger = logging.getLogger("rumble")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -268,43 +271,6 @@ def cleanup_jobs() -> None:
             jobs.pop(key, None)
 
 
-ALLOWED_HOSTS = {"127.0.0.1", "localhost", "testserver"}
-CSP_POLICY = (
-    "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
-    "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; "
-    "media-src 'self' blob:; "
-    "connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* https://*.desertant.com; "
-    "worker-src 'self' blob:; "
-    "frame-ancestors 'none'; "
-    "base-uri 'self'; "
-    "form-action 'self'"
-)
-
-
-def is_allowed_host(host_header: str | None, allowed_port: int | None = None) -> bool:
-    if not host_header:
-        return False
-    parsed = urlparse("http://" + host_header.strip())
-    if parsed.hostname not in ALLOWED_HOSTS:
-        return False
-    if allowed_port is not None and parsed.port != allowed_port:
-        return False
-    return True
-
-
-def is_allowed_origin(origin_header: str | None, allowed_port: int | None = None) -> bool:
-    if not origin_header:
-        return True
-    parsed = urlparse(origin_header.strip())
-    if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "localhost"}:
-        return False
-    if allowed_port is not None and parsed.port != allowed_port:
-        return False
-    return True
-
-
 def cleanup_stale_temp_dirs(max_age_seconds: float = 86400.0) -> None:
     now = time.time()
     temp_root = Path(tempfile.gettempdir())
@@ -330,17 +296,14 @@ async def security_middleware(request: Request, call_next):
     allowed_port = getattr(request.app.state, "allowed_port", None)
     if not is_allowed_host(request.headers.get("host"), allowed_port):
         return JSONResponse({"detail": "許可されていないHostヘッダーです"}, status_code=403)
-    if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
+    if request.method in STATE_CHANGING_METHODS:
         if not is_allowed_origin(request.headers.get("origin"), allowed_port):
             return JSONResponse({"detail": "接続元を確認できません"}, status_code=403)
-        fetch_site = request.headers.get("sec-fetch-site", "").lower()
-        if fetch_site and fetch_site not in {"same-origin", "none"}:
+        if not is_allowed_fetch_site(request.headers.get("sec-fetch-site")):
             return JSONResponse({"detail": "クロスサイトリクエストは許可されていません"}, status_code=403)
     response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+    for header, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
     return response
 
 
