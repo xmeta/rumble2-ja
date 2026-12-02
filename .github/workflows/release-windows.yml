@@ -121,8 +121,8 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu128
           .\.venv\Scripts\python.exe -m pip install `
             fastapi "uvicorn[standard]" websockets python-multipart `
-            numpy scipy pydantic transformers safetensors sentencepiece `
-            huggingface_hub pywebview pythonnet pyinstaller pytest httpx `
+            numpy scipy pydantic transformers==5.25.0 kernels==0.19.1 safetensors sentencepiece `
+            huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx `
             silero-vad==6.2.1 sherpa-onnx==2.0.1 inworld-voice-isolation==1.0.0
 
       - name: Download FFmpeg (LGPL win64)
@@ -171,8 +171,29 @@ jobs:
           RUMBLE_BUNDLE_CLEAR: ${{ steps.meta.outputs.bundle_clear == 'true' && '1' || '0' }}
         run: |
           call packaging\build_lean.cmd
+          if errorlevel 1 exit /b 1
           if exist FFMPEG_LICENSE.txt copy /y FFMPEG_LICENSE.txt dist_release\RumbleJapanese\FFMPEG_LICENSE.txt >nul
           copy /y README_WINDOWS.md dist_release\RumbleJapanese\README_WINDOWS.md >nul
+
+      - name: Verify frozen ASR runtime before packaging
+        shell: pwsh
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          $exe = (Resolve-Path dist_release\RumbleJapanese\RumbleJapanese.exe).Path
+          $data = 'dist_release\RumbleJapanese\_internal\kernels\_internals\python_depends.json'
+          if (-not (Test-Path -LiteralPath $data -PathType Leaf)) { throw 'Missing kernels dependency data' }
+          Get-Content -LiteralPath $data -Raw | ConvertFrom-Json | Out-Null
+          $report = 'frozen-runtime-check.json'
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+          $process = Start-Process -FilePath $exe -ArgumentList @('--verify-runtime', $report) -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -PassThru
+          if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Frozen runtime verification timed out' }
+          if (-not (Test-Path -LiteralPath $report)) { throw "Frozen runtime did not write a report (exit $($process.ExitCode))" }
+          $result = Get-Content -LiteralPath $report -Raw
+          Write-Host $result
+          $parsed = $result | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data) { throw 'Frozen ASR runtime verification failed' }
 
       - name: Reclaim disk space before packaging
         shell: pwsh
@@ -238,7 +259,7 @@ jobs:
 
           ### インストール・起動方法
           1. 添付の `.7z` アーカイブ（2GB超で分割されている場合は `.7z.001`, `.7z.002`, ... すべて）をダウンロードします。
-          2. [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します。
+          2. 最新の [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します（古い7-Zip 18.05では一部の圧縮方式に非対応です）。
           3. **モデルの取得**:
              - **Rumble-2-Flash**: 画面上のダウンロードボタンから取得します（約1.03GB、`%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash`）。
              - **Haas / Inworld Voice Isolator**: 画面上で各モデルを選ぶと表示されるダウンロードボタンから取得できます（`%LOCALAPPDATA%\RumbleJapanese\models`、SHA-256検証付き）。

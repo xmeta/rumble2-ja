@@ -11,7 +11,7 @@ Windows 11 x64 向けのローカル音声文字起こしデスクトップア�
 
 ## クイックスタート（GitHub Releases）
 1. [Releases](https://github.com/xmeta/rumble2-ja/releases) から最新版の `.7z` アーカイブ（2GB超で分割されている場合は `.7z.001` 以降すべて）をダウンロードします。
-2. [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` をダブルクリックして起動します（任意で `SHA256SUMS.txt` で整合性確認）。
+2. 最新の [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` をダブルクリックして起動します（任意で `SHA256SUMS.txt` で整合性確認。古い7-Zip 18.05では一部の圧縮方式に非対応です）。
 3. **モデルのダウンロード**:
    - **Rumble-2-Flash**: モデルを選択して「Rumble-2-Flashモデルをダウンロード（約1.03GB）」を押します。取得後は `%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash` からオフラインで読み込みます。取得済み・同梱済みの場合は再取得しません。
    - **Haas / Inworld Voice Isolator**: UI上で選択した際に表示されるダウンロードボタンから取得できます。
