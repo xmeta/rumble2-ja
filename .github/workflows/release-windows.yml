@@ -116,11 +116,11 @@ jobs:
         run: |
           if ("${{ steps.meta.outputs.bundle_models }}" -eq "true") {
             .\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Reson8/Rumble-2-Flash', local_dir='model')"
-            .\.venv\Scripts\python.exe fetch_haas_model.py
-            .\.venv\Scripts\python.exe fetch_voice_models.py
+            .\.venv\Scripts\python.exe scripts\fetch_haas_model.py
+            .\.venv\Scripts\python.exe scripts\fetch_voice_models.py
           }
           if ("${{ steps.meta.outputs.bundle_clear }}" -eq "true") {
-            .\.venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
+            .\.venv\Scripts\python.exe scripts\prepare_clear_runtime.py --accept-license
           }
           Get-PSDrive C
 
@@ -141,7 +141,7 @@ jobs:
           RUMBLE_BUNDLE_ISOLATOR: ${{ steps.meta.outputs.bundle_models == 'true' && '1' || '0' }}
           RUMBLE_BUNDLE_CLEAR: ${{ steps.meta.outputs.bundle_clear == 'true' && '1' || '0' }}
         run: |
-          call build_lean.cmd
+          call packaging\build_lean.cmd
           if exist FFMPEG_LICENSE.txt copy /y FFMPEG_LICENSE.txt dist_release\RumbleJapanese\FFMPEG_LICENSE.txt >nul
           copy /y README_WINDOWS.md dist_release\RumbleJapanese\README_WINDOWS.md >nul
 

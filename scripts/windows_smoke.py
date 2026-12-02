@@ -3,7 +3,9 @@ import os
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+import sys
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE / 'src'))
 os.environ["RUMBLE_APP_HOME"] = str(HERE)
 os.environ["RUMBLE_FFMPEG"] = str(HERE / "ffmpeg.exe")
 os.environ["HF_HUB_OFFLINE"] = "1"

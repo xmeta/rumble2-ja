@@ -40,11 +40,13 @@ EXCLUDED_OPTIONAL = [
 web_datas, web_binaries, web_hiddenimports = collect_all("webview")
 haas_datas, haas_binaries, haas_hiddenimports = collect_all("sherpa_onnx")
 
+REPO_ROOT = Path(SPECPATH).resolve().parent
+
 a = Analysis(
-    ["windows_main.py"],
-    pathex=[str(Path.cwd())],
+    [str(REPO_ROOT / "src" / "windows_main.py")],
+    pathex=[str(REPO_ROOT / "src")],
     binaries=collect_dynamic_libs("torch") + web_binaries + haas_binaries,
-    datas=[("static", "static")]
+    datas=[(str(REPO_ROOT / "static"), "static")]
         + collect_data_files("transformers")
         + collect_data_files("silero_vad")
         + web_datas + haas_datas,

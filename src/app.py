@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from asr_options import LANGUAGES, TranscriptionOptions
-from paths import app_home
+from paths import app_home, bundle_root
 from security import (
     SECURITY_HEADERS,
     STATE_CHANGING_METHODS,
@@ -31,7 +31,7 @@ from security import (
 from haas_engine import HaasEngine, HAAS_MODEL_ID, download_haas_model
 from noise_preprocess import INFERENCE_LOCK, download_voice_models, model_ready, reduce_file_chunk
 
-ROOT = Path(__file__).resolve().parent
+ROOT = bundle_root()
 MODEL_ID = "Reson8/Rumble-2-Flash"
 APP_HOME = app_home()
 LOCAL_MODEL = APP_HOME / "model"

@@ -6,9 +6,13 @@ when RUMBLE_BUNDLE_ISOLATOR=1 at build time.
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
 from noise_preprocess import download_voice_models
 
 if __name__ == "__main__":
-    destination = download_voice_models(Path(__file__).resolve().parent / "voice_models")
+    destination = download_voice_models(ROOT / "voice_models")
     print("VOICE_ISOLATOR_MODELS_READY", destination, flush=True)

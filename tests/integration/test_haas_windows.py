@@ -1,4 +1,7 @@
 """Real Windows smoke: file API and live WebSocket using bundled Japanese speech."""
+import sys
+from pathlib import Path as _Path
+sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / 'src'))
 import os
 os.environ["RUMBLE_FFMPEG"] = os.path.abspath("ffmpeg.exe")
 import time

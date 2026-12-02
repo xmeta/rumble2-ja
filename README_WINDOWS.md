@@ -44,15 +44,15 @@ GPU実行はNVIDIAドライバの対応に依存します。対応しないGPU�
 
 ## 開発者向け
 
-- `windows_main.py` — WindowsネイティブGUIエントリーポイント（pywebview）
-- `app.py` — ローカルASRバックエンド（FastAPI）
-- `live.py` — WebSocketライブ認識ジョブ管理
-- `speech_vad.py` — Silero VADのオンライン発話区間検出
+- `src/windows_main.py` — WindowsネイティブGUIエントリーポイント（pywebview）
+- `src/app.py` — ローカルASRバックエンド（FastAPI）
+- `src/live.py` — WebSocketライブ認識ジョブ管理
+- `src/speech_vad.py` — Silero VADのオンライン発話区間検出
 - `tests/test_live.py` — VAD区間、無音、連続発話、終了処理のテスト
 - `static` — 日本語GUI
 - `model` — Hugging Faceから取得したRumble-2-Flashモデル
-- `build_native.cmd` — WindowsでPyInstallerビルド
-- `windows_smoke.py` — Windows CUDA日本語ASR検証スクリプト
+- `packaging/build_native.cmd` — WindowsでPyInstallerビルド
+- `scripts/windows_smoke.py` — Windows CUDA日本語ASR検証スクリプト
 
 VAD依存の追加: `.venv\Scripts\python.exe -m pip install silero-vad==6.2.1`。ビルド時に `--collect-data silero_vad` でVADモデルを同梱します。起動時のモデルダウンロードはありません。
 
@@ -70,8 +70,8 @@ VAD依存の追加: `.venv\Scripts\python.exe -m pip install silero-vad==6.2.1`�
 
 ## 軽量版ビルド
 
-通常の `build_native.cmd` は従来版を再生成するために残しています。
-`build_lean.cmd` は `RumbleJapanese-lean.spec` を用い、現行ビルド環境にある不要な
+通常の `packaging/build_native.cmd` は従来版を再生成するために残しています。
+`packaging/build_lean.cmd` は `packaging/RumbleJapanese-lean.spec` を用い、現行ビルド環境にある不要な
 学習・画像認識・分析・実験用パッケージを除外して、
 `dist_lean\RumbleJapanese` に**別の候補版**を作ります。
 
@@ -81,11 +81,11 @@ RTX 2070 SUPERで利用するため、無検証のCUDA DLL除去やCPU版PyTorch
 リポジトリのルートディレクトリ（Windows環境）で実行:
 
 ```bat
-build_lean.cmd
-.venv\Scripts\python.exe test_exe.py dist_lean\RumbleJapanese\RumbleJapanese.exe
+packaging\build_lean.cmd
+.venv\Scripts\python.exe tests\integration\test_exe.py dist_lean\RumbleJapanese\RumbleJapanese.exe
 ```
 
-`test_exe.py` はオフライン設定で候補EXEを実際に起動し、
+`tests/integration/test_exe.py` はオフライン設定で候補EXEを実際に起動し、
 **音声ファイル認識・ライブ音声WebSocket・日本語認識結果**を検証します。
 動作確認前に既存の `dist\RumbleJapanese` を上書きしないでください。
 ライセンスファイルおよび `model` と `_internal` を含むフォルダー全体が配布単位です。
@@ -94,7 +94,7 @@ build_lean.cmd
 
 実測（`du -sh`）：従来版約6.0GB、軽量版約5.4GB。約600MBを削減しました。PyTorchのCUDA DLL約4GBは維持します。RTX 2070 SUPERでの音声ファイル認識、Silero VAD付きライブ認識、オフライン実行を検証済みです。
 
-Windowsによって既存の配布フォルダーがロックされていることがあるため、移動・上書きはしません。`create_shortcut.py --variant optimized` でデスクトップショートカットを軽量版へ切り替えます。`create_shortcut.py --variant full` で従来版へ戻せます。両方を保持するためディスク使用量は増えます。
+Windowsによって既存の配布フォルダーがロックされていることがあるため、移動・上書きはしません。`packaging\create_shortcut.py --variant optimized` でデスクトップショートカットを軽量版へ切り替えます。`packaging\create_shortcut.py --variant full` で従来版へ戻せます。両方を保持するためディスク使用量は増えます。
 
 ## ローリング再認識と暫定結果の修正
 
@@ -119,12 +119,12 @@ GUIには、テキスト全体とは別に暫定部分を識別できる表示�
 ```bat
 set RUMBLE_DIST_DIR=dist_rolling
 set RUMBLE_BUILD_DIR=build_rolling
-build_lean.cmd
-.venv\Scripts\python.exe test_exe.py dist_rolling\RumbleJapanese\RumbleJapanese.exe
-.venv\Scripts\python.exe create_shortcut.py --variant rolling
+packaging\build_lean.cmd
+.venv\Scripts\python.exe tests\integration\test_exe.py dist_rolling\RumbleJapanese\RumbleJapanese.exe
+.venv\Scripts\python.exe packaging\create_shortcut.py --variant rolling
 ```
 
-従来の軽量版へ戻すには `create_shortcut.py --variant optimized` を、
+従来の軽量版へ戻すには `packaging\create_shortcut.py --variant optimized` を、
 さらに以前のフルビルド版へ戻すには `--variant full` を使います。
 音声ファイルを選んで認識する機能と「録音して変換」機能は従来どおりです。
 
@@ -153,11 +153,11 @@ GPUメモリ不足が発生した場合は明示的に警告して前の結果�
 
         set RUMBLE_DIST_DIR=dist_quality
     set RUMBLE_BUILD_DIR=build_quality
-    build_lean.cmd
-    .venv\Scripts\python.exe test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
-    .venv\Scripts\python.exe create_shortcut.py --variant quality
+    packaging\build_lean.cmd
+    .venv\Scripts\python.exe tests\integration\test_exe.py dist_quality\RumbleJapanese\RumbleJapanese.exe
+    .venv\Scripts\python.exe packaging\create_shortcut.py --variant quality
 
-前のローリング版へ戻す場合は create_shortcut.py --variant rolling、
+前のローリング版へ戻す場合は packaging\create_shortcut.py --variant rolling、
 以前の軽量版へ戻す場合は --variant optimized を指定します。
 アプリの展開後サイズはCUDA関連DLLを含むため約5.4GBです。
 精度・処理時間が本当に改善するかは、日本語の正解付き会話音声でCERと遅延を比較してください。
@@ -192,17 +192,17 @@ Windowsネイティブの dist_isolator ビルドには録音用・ライブ用�
 ソース環境から再ビルドするには以下を使用します。
 
         .venv\Scripts\python.exe -m pip install inworld-voice-isolation==1.0.0
-    .venv\Scripts\python.exe fetch_voice_models.py
+    .venv\Scripts\python.exe scripts\fetch_voice_models.py
     set RUMBLE_DIST_DIR=dist_isolator
     set RUMBLE_BUILD_DIR=build_isolator
     set RUMBLE_BUNDLE_ISOLATOR=1
-    build_lean.cmd
-    .venv\Scripts\python.exe test_exe.py dist_isolator\RumbleJapanese\RumbleJapanese.exe --check-isolator
-    .venv\Scripts\python.exe create_shortcut.py --variant isolator
+    packaging\build_lean.cmd
+    .venv\Scripts\python.exe tests\integration\test_exe.py dist_isolator\RumbleJapanese\RumbleJapanese.exe --check-isolator
+    .venv\Scripts\python.exe packaging\create_shortcut.py --variant isolator
 
 不具合があるときは以下で直前のノイズ除去なし品質改善版へ戻せます。
 
-    .venv\Scripts\python.exe create_shortcut.py --variant quality
+    .venv\Scripts\python.exe packaging\create_shortcut.py --variant quality
 
 Inworld Voice Isolator 1.0.0はApache-2.0。配布フォルダー内にLICENSE/NOTICEを収録しています。
 開発元：https://huggingface.co/inworld/voice-isolator
@@ -254,12 +254,12 @@ SDKとモデルのLICENSE/NOTICEは static/clear-assets/ に同梱します。
 下記コマンドでライセンス条件に同意したうえで、固定バージョンの
 公式SDK・モデルファイルを検証付きでダウンロードしてビルドします。
 
-        .venv\Scripts\python.exe prepare_clear_runtime.py --accept-license
+        .venv\Scripts\python.exe scripts\prepare_clear_runtime.py --accept-license
     set RUMBLE_DIST_DIR=dist_isolator
     set RUMBLE_BUILD_DIR=build_isolator
     set RUMBLE_BUNDLE_ISOLATOR=1
     set RUMBLE_BUNDLE_CLEAR=1
-    build_lean.cmd
+    packaging\build_lean.cmd
 
 Clearに必要なモデル／JS／WASMアセットは配布版の _internal/static/clear-assets
 に同梱され、初回実行時にも推論用重みをダウンロードしません。
@@ -284,7 +284,7 @@ mikasa0231による非公式の量子化ONNX変換（Apache-2.0）を採用し�
 音声はローカルで処理し、モデル取得後はHaasの推論に通信は不要です。
 
     .venv\Scripts\python.exe -m pip install sherpa-onnx==2.0.1
-    .venv\Scripts\python.exe fetch_haas_model.py
+    .venv\Scripts\python.exe scripts\fetch_haas_model.py
 
 配布版は既存のdist_isolatorを上書きせず、以下で別フォルダに作成します。
 
@@ -292,7 +292,7 @@ mikasa0231による非公式の量子化ONNX変換（Apache-2.0）を採用し�
     set RUMBLE_BUILD_DIR=build_haas
     set RUMBLE_BUNDLE_ISOLATOR=1
     set RUMBLE_BUNDLE_CLEAR=1
-    build_lean.cmd
+    packaging\build_lean.cmd
 
 Haasモデル・LICENSE・NOTICEは haas_model/ に同梱します。
 Clearの利用条件は前節のとおりです。
@@ -312,14 +312,14 @@ ClearのライブUIはEdgeのファイル入力による仮想マイクで検証
 ```bat
 set PYTHONUTF8=1
 set RUMBLE_TEST_MODEL=haas
-.venv\Scripts\python.exe test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
+.venv\Scripts\python.exe tests\integration\test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
 set RUMBLE_TEST_MODEL=rumble
-.venv\Scripts\python.exe test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
+.venv\Scripts\python.exe tests\integration\test_exe.py dist_haas\RumbleJapanese\RumbleJapanese.exe --check-isolator --check-clear
 .venv\Scripts\python.exe -m pytest tests -q
 ```
 
-デスクトップショートカットの切替は `create_shortcut.py --variant haas`、
-旧版への復帰は `create_shortcut.py --variant isolator` です。
+デスクトップショートカットの切替は `packaging\create_shortcut.py --variant haas`、
+旧版への復帰は `packaging\create_shortcut.py --variant isolator` です。
 
 ## GitHub Actions による自動ビルド・リリース
 

@@ -1,4 +1,7 @@
 """Offline RTX2070S smoke test for the quality controls and beam-2 decoder."""
+import sys
+from pathlib import Path as _Path
+sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / 'src'))
 import os
 import time
 import wave
@@ -12,7 +15,7 @@ os.environ["TRANSFORMERS_OFFLINE"] = "1"
 from app import engine
 from asr_options import TranscriptionOptions
 
-src = Path(__file__).resolve().parent / "testdata" / "short-ja.wav"
+src = Path(__file__).resolve().parents[2] / "testdata" / "short-ja.wav"
 with wave.open(str(src), "rb") as f:
     assert (f.getframerate(), f.getnchannels(), f.getsampwidth()) == (16000, 1, 2)
     audio = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float32) / 32768

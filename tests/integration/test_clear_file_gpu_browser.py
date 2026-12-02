@@ -3,7 +3,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 EDGE=r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-ROOT=Path(__file__).resolve().parent
+ROOT=Path(__file__).resolve().parents[2]
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=EDGE,headless=True)
     page=browser.new_page()

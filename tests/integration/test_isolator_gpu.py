@@ -1,4 +1,7 @@
 """Real GPU/offline pipeline smoke test: original vs optional Inworld preprocessing."""
+import sys
+from pathlib import Path as _Path
+sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / 'src'))
 import os
 import time
 import wave
@@ -14,7 +17,7 @@ from app import engine
 from noise_preprocess import reduce_file_chunk, LiveNoiseReducer
 from asr_options import TranscriptionOptions
 
-filename=Path(__file__).resolve().parent/"testdata"/"short-ja.wav"
+filename=Path(__file__).resolve().parents[2]/"testdata"/"short-ja.wav"
 with wave.open(str(filename),"rb") as f:
     assert f.getframerate()==16000
     audio=np.frombuffer(f.readframes(f.getnframes()),dtype="<i2").astype(np.float32)/32768

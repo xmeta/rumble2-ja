@@ -1,15 +1,14 @@
 @echo off
 setlocal
 chcp 65001 >nul
-set "REPO_ROOT=%~dp0"
-if "%REPO_ROOT:~-1%"=="\" set "REPO_ROOT=%REPO_ROOT:~0,-1%"
+for %%I in ("%~dp0..") do set "REPO_ROOT=%%~fI"
 cd /d "%REPO_ROOT%"
 if not exist _tmp mkdir _tmp
 set "TEMP=%REPO_ROOT%\_tmp"
 set "TMP=%REPO_ROOT%\_tmp"
 set "PIP_CACHE_DIR=%REPO_ROOT%\_tmp\pip"
 set "PYTHONUTF8=1"
-call .venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --noupx --name RumbleJapanese --add-data "static;static" --collect-submodules "transformers.models.qwen3_asr" --collect-data "transformers" --collect-data "silero_vad" --collect-all "webview" --collect-all "sherpa_onnx" --collect-binaries "torch" --hidden-import "pythonnet" --hidden-import "uvicorn.protocols.websockets.websockets_impl" windows_main.py
+call .venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --noupx --name RumbleJapanese --paths "src" --add-data "static;static" --collect-submodules "transformers.models.qwen3_asr" --collect-data "transformers" --collect-data "silero_vad" --collect-all "webview" --collect-all "sherpa_onnx" --collect-binaries "torch" --hidden-import "pythonnet" --hidden-import "uvicorn.protocols.websockets.websockets_impl" src\windows_main.py
 if errorlevel 1 exit /b 1
 copy /y ffmpeg.exe dist\RumbleJapanese\ffmpeg.exe >nul
 if not exist dist\RumbleJapanese\model mkdir dist\RumbleJapanese\model

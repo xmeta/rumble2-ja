@@ -11,7 +11,8 @@ from pathlib import Path
 import psutil
 import requests
 
-ROOT = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPT_DIR.parents[1]
 EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get(
     "RUMBLE_EXE_TEST_PATH", str(ROOT / "dist" / "RumbleJapanese" / "RumbleJapanese.exe")
 ))
@@ -151,7 +152,7 @@ def main():
             test_env = dict(offline, RUMBLE_TEST_BASE=base)
             for test in ("test_clear_file_gpu_browser.py", "test_clear_live_gpu_browser.py"):
                 print("EXE_CLEAR_TEST_START", test, flush=True)
-                subprocess.run([sys.executable, str(ROOT / test)],
+                subprocess.run([sys.executable, str(SCRIPT_DIR / test)],
                                cwd=str(ROOT), env=test_env, check=True, timeout=200)
             print("EXE_CLEAR_FILE_LIVE_OK", flush=True)
         noise_tested = False

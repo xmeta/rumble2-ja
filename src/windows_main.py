@@ -13,7 +13,7 @@ from pathlib import Path
 def app_directory() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parent.parent
 
 HOME = app_directory()
 os.environ.setdefault("RUMBLE_APP_HOME", str(HOME))

@@ -17,3 +17,15 @@ Windows 11 x64 向けのローカル音声文字起こしデスクトップア�
    - **Haas / Inworld Voice Isolator**: UI上で選択した際に表示されるダウンロードボタンから取得できます。
 
 詳細な使い方・ビルド手順・モデル取得・ライセンス情報は [README_WINDOWS.md](README_WINDOWS.md) を参照してください。
+
+## ディレクトリ構成
+```text
+rumble2-ja/
+├── src/                # アプリ本体（FastAPI・VAD・ローリングASR・WebView2起動）
+├── static/             # フロントエンド（HTML / JS / AudioWorklet / PWAアセット）
+├── packaging/          # PyInstaller spec・Windowsビルドスクリプト・ショートカット作成
+├── scripts/            # モデル取得・Clearランタイム準備・スモーク検証スクリプト
+├── clear_runtime/      # ClearブラウザSDKバンドル設定
+├── tests/              # 単体テスト（tests/integration/ に実機GPU・ブラウザ統合テスト）
+└── .github/workflows/  # Windows自動ビルド＆GitHub Releaseワークフロー
+```

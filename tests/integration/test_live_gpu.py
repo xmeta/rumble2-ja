@@ -1,5 +1,8 @@
 """Real GPU inference using the new microphone WebSocket protocol."""
 from __future__ import annotations
+import sys
+from pathlib import Path as _Path
+sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / 'src'))
 import os
 import time
 import wave
@@ -10,7 +13,7 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("HF_HUB_OFFLINE","1")
 from app import app
-root = Path(__file__).resolve().parent
+root = Path(__file__).resolve().parents[2]
 with wave.open(str(root / "testdata" / "short-ja.wav"), "rb") as wf:
     assert wf.getframerate() == 16000 and wf.getnchannels() == 1 and wf.getsampwidth() == 2
     audio = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float32) / 32768

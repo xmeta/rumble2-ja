@@ -1,0 +1,10 @@
+[project]
+name = "rumble2-ja"
+version = "0.1.0"
+description = "Local Japanese speech-to-text desktop application for Windows"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+norecursedirs = ["tests/integration", "clear_runtime", "packaging", "scripts", "dist*", "build*", "_tmp"]

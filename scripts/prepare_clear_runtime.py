@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 SDK = ROOT / "clear_runtime"
 ASSETS = ROOT / "static" / "clear-assets"
 MODEL_SHA256 = "fe2438e4e1137455298321ca952c5d3a4d7dde27eca6b8a495789723212fc79f"
