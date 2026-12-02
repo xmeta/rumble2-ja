@@ -1,6 +1,6 @@
 [project]
 name = "rumble2-ja"
-version = "0.1.1"
+version = "0.1.2"
 description = "Local Japanese speech-to-text desktop application for Windows"
 requires-python = ">=3.11"
 

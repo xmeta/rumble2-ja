@@ -1,5 +1,6 @@
+import sys
 import threading
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -115,16 +116,19 @@ def test_download_endpoint_and_retry(isolated_model, monkeypatch):
 
 def test_load_resolves_new_model_after_download(isolated_model, monkeypatch):
     import torch
-    import transformers
     calls = []
     recognizer = server.ModelEngine()
     populate(model.download_dir())
     monkeypatch.setenv("RUMBLE_DEVICE", "cpu")
-    monkeypatch.setattr(transformers, "AutoProcessor", SimpleNamespace(
-        from_pretrained=lambda path, **kw: calls.append((path, kw)) or object()))
+    # Replace the import target itself: Transformers' lazy-module exports can
+    # resolve the real class again when the application uses a from-import.
+    fake_transformers = ModuleType("transformers")
+    fake_transformers.AutoProcessor = SimpleNamespace(
+        from_pretrained=lambda path, **kw: calls.append((path, kw)) or object())
     loaded = SimpleNamespace(to=lambda device: SimpleNamespace(eval=lambda: object()))
-    monkeypatch.setattr(transformers, "AutoModelForMultimodalLM", SimpleNamespace(
-        from_pretrained=lambda path, **kw: calls.append((path, kw)) or loaded))
+    fake_transformers.AutoModelForMultimodalLM = SimpleNamespace(
+        from_pretrained=lambda path, **kw: calls.append((path, kw)) or loaded)
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
     recognizer.load()
     assert len(calls) == 2
     assert all(path == str(model.download_dir()) and kw["local_files_only"] for path, kw in calls)
