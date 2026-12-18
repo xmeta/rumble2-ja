@@ -1,0 +1,162 @@
+"""Haas v1.5 selected-model integration and model manifest integrity."""
+from __future__ import annotations
+
+import json
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+import app as server
+from asr_options import TranscriptionOptions
+from haas_v15_engine import (
+    HAAS_V15_FILES, HAAS_V15_REVISION, HAAS_V15_SIZES,
+    HAAS_V15_SUBDIR, HaasV15Engine, _vocabulary, complete,
+    download_haas_v15, verify_download_hashes,
+)
+
+
+def test_haas_v15_ui_health_and_language():
+    client = TestClient(server.app)
+    assert 'value="haas_v15"' in client.get("/").text
+    assert 'id="downloadHaasV15Btn"' in client.get("/").text
+    assert client.get("/api/health?model=haas_v15").json()["model"] == "third-intelligence/Haas-ja-v1.5"
+    assert server.select_engine(TranscriptionOptions(model="haas_v15"), "ja") is server.haas_v15_engine
+    with pytest.raises(ValueError):
+        server.select_engine(TranscriptionOptions(model="haas_v15"), "en")
+    result = client.post("/api/transcribe", data={"model": "haas_v15", "language": "en"},
+                         files={"audio": ("file.wav", b"fake", "audio/wav")})
+    assert result.status_code == 400
+
+
+def test_manifest_complete_checks_size_and_config(tmp_path):
+    root = tmp_path / HAAS_V15_SUBDIR
+    root.mkdir()
+    assert not complete(root)
+    for name in HAAS_V15_FILES:
+        with (root / name).open("wb") as stream:
+            stream.truncate(HAAS_V15_SIZES[name])
+    assert not complete(root)
+    (root / "config.json").write_text(json.dumps({"format": 1, "modes": ["verbatim", "intended"]}))
+    # Model manifest pins exact bytes, including config; tampering is rejected.
+    assert not complete(root)
+    assert HAAS_V15_REVISION == "c456bae7792f550169e40c6141ce311f112795c7"
+
+
+def test_engine_options_and_offline_fallback(monkeypatch, tmp_path):
+    engine = HaasV15Engine(tmp_path, fallback_dir=tmp_path / "other")
+    assert not engine.available()
+    with pytest.raises(RuntimeError):
+        engine.load()
+    calls = []
+    engine.model = SimpleNamespace(transcribe=lambda audio, **kwargs: calls.append((audio, kwargs)) or " 認識結果 ")
+    with pytest.raises(ValueError):
+        engine.transcribe(np.ones(2), "en")
+    assert engine.transcribe(np.empty(0), "ja") == ""
+    assert engine.transcribe(np.ones(16000, dtype=np.float64), "ja",
+                             TranscriptionOptions(model="haas_v15", verbatim=False,
+                                                  vocabulary="Haas=ハース")) == "認識結果"
+    assert len(calls) == 1
+    assert calls[0][0].dtype == np.float32
+    assert calls[0][1]["mode"] == "intended"
+    assert calls[0][1]["vocabulary"].words["Haas"] == ("ハース",)
+    with pytest.raises(ValueError):
+        engine.transcribe(np.array([np.nan], dtype=np.float32), "ja")
+
+
+def test_model_download_pinned_and_fails_closed(monkeypatch, tmp_path):
+    import sys
+    captured = {}
+    def fake_download(repo, *, revision, local_dir, allow_patterns):
+        captured.update(repo=repo, revision=revision, local_dir=local_dir, allow_patterns=allow_patterns)
+        # An empty download must never report success.
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=fake_download))
+    with pytest.raises(RuntimeError, match="不完全"):
+        download_haas_v15(tmp_path)
+    assert captured["repo"] == "third-intelligence/Haas-ja-v1.5-ONNX"
+    assert captured["revision"] == HAAS_V15_REVISION
+    assert captured["allow_patterns"] == [f"{HAAS_V15_SUBDIR}/{f}" for f in HAAS_V15_FILES]
+
+
+def test_model_checksum_failure(tmp_path):
+    (tmp_path / "decoder.bin").write_bytes(b"tampered")
+    with pytest.raises(RuntimeError, match="decoder.bin"):
+        verify_download_hashes(tmp_path)
+
+
+def test_vocabulary_has_written_form_and_reading():
+    assert _vocabulary("") is None
+    vocab = _vocabulary("Haas=ハース")
+    assert vocab.words["Haas"] == ("ハース",)
+
+
+def test_focus_tokens_are_scoped_single_use_and_expire():
+    token = "c" * 32
+    vp = np.ones(192, dtype=np.float32)
+    try:
+        server.focus_tokens[token] = (time.monotonic(), vp)
+        with pytest.raises(ValueError):
+            server.consume_focus_token(token, "rumble")
+        with pytest.raises(ValueError):
+            server.consume_focus_token([], "haas_v15")
+        assert server.consume_focus_token(token, "haas_v15") is vp
+        with pytest.raises(ValueError):
+            server.consume_focus_token(token, "haas_v15")
+        server.focus_tokens[token] = (time.monotonic() - server.FOCUS_TTL_SECONDS - 1, vp)
+        with pytest.raises(ValueError):
+            server.consume_focus_token(token, "haas_v15")
+    finally:
+        server.focus_tokens.pop(token, None)
+
+
+def test_native_stream_rejects_bad_audio_and_drains(monkeypatch):
+    from live import HaasV15NativeLiveStream, LiveError
+    from ondevice.common.live import LiveSession
+
+    # Use the actual upstream phrase segmentation, but a tiny deterministic
+    # stream implementation to avoid shipping 733MB weights into CI.
+    class FakeStream:
+        text = ""
+        def push(self, samples):
+            self.text = "仮結果" if np.max(np.abs(samples)) > 0 else ""
+        def ready(self):
+            return False
+        def flush(self):
+            return "確定結果"
+
+    class FakeModel:
+        def make_stream_session(self, **kwargs):
+            return FakeStream()
+        def transcribe(self, audio, **kwargs):
+            return "確定結果"
+
+    engine = SimpleNamespace(load=lambda: None, model=FakeModel())
+    events = []
+    with pytest.raises(LiveError):
+        HaasV15NativeLiveStream(44100, "ja", engine, events.append,
+                                TranscriptionOptions(model="haas_v15"))
+    session = HaasV15NativeLiveStream(16000, "ja", engine, events.append,
+                                      TranscriptionOptions(model="haas_v15"))
+    for payload in (b"abc", np.array([np.nan], dtype="<f4").tobytes(),
+                    np.array([1.5], dtype="<f4").tobytes()):
+        with pytest.raises(LiveError):
+            session.append_bytes(payload)
+    session.start()
+    session.append_bytes(np.ones(16000, dtype="<f4").tobytes())
+    session.stop()
+    assert session.finished.wait(8)
+    assert events[-1]["type"] == "finished"
+    assert any(e["type"] == "commit" and e["text"] == "確定結果" for e in events)
+    with pytest.raises(LiveError):
+        session.append_bytes(np.ones(2, dtype="<f4").tobytes())
+
+
+def test_focus_upload_rejects_bad_types_and_malformed_tokens():
+    client = TestClient(server.app)
+    assert client.post("/api/models/haas_v15/focus", files={
+        "audio": ("fake.exe", b"MZ", "application/octet-stream")}).status_code == 400
+    assert client.post("/api/transcribe", data={
+        "model": "haas_v15", "focus_token": "not-a-token"}, files={
+        "audio": ("clip.wav", b"invalid", "audio/wav")}).status_code == 400

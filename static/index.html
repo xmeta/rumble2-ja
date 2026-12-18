@@ -83,10 +83,11 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 </div>
 </div>
 <label for="asrModel" class="label">文字起こしモデル</label>
-<select id="asrModel"><option value="rumble" selected>Rumble-2-Flash（多言語・GPU対応）</option><option value="haas">Haas-ja-v1.0-dialogue（日本語会話・CPU）</option></select>
+<select id="asrModel"><option value="rumble" selected>Rumble-2-Flash（多言語・GPU対応）</option><option value="haas">Haas-ja-v1.0-dialogue（日本語会話・CPU）</option><option value="haas_v15">Haas-ja-v1.5（日本語・公式ONNX INT8・CPU）</option></select>
 <div class="asr-help" id="asrModelInfo" role="status">モデルの取得状況を確認しています。</div>
 <button id="downloadRumbleBtn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Rumble-2-Flashモデルをダウンロード（約1.03GB）</button>
 <button id="downloadHaasBtn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Haasモデルをダウンロード（約481MB）</button>
+<button id="downloadHaasV15Btn" class="btn quiet" type="button" hidden style="margin-top:8px;font-size:12px;padding:7px 12px">Haas-ja-v1.5をダウンロード（約733MB）</button>
 <div class="asr-help" id="modelDownloadStatus" role="status" aria-live="polite" hidden></div>
 <label for="language" class="label">認識する言語</label><select id="language"><option value="ja" selected>日本語（推奨）</option><option value="auto">自動判定</option><option value="en">英語</option><option value="zh">中国語</option><option value="ko">韓国語</option></select>
 <p class="muted">通常は「日本語」を選ぶと誤認識を抑えやすくなります。</p>
@@ -120,6 +121,11 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
   <label class="option"><input id="asrFinalPass" type="checkbox" checked>発話終了時に2ビーム探索で確認（遅くなる場合あり）</label>
   <label class="label" for="asrVocabulary">専門用語・固有名詞のヒント（任意・300文字以内）</label>
   <textarea id="asrVocabulary" rows="2" maxlength="300" placeholder="例：Silero VAD, Rumble, D-BASE, 山田太郎"></textarea>
+  <div id="asrFocusRow" hidden>
+    <label class="label" for="asrFocusFile">Haas-ja-v1.5 Focusモード：優先する話者の音声（任意）</label>
+    <input id="asrFocusFile" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.opus,.webm">
+    <div class="asr-help">対象者だけが話す0.5～60秒の音声を指定してください。ファイル／マイク開始前に話者特徴を作成し、音声自体はサーバーに保存しません。ライブでのInworldとの併用には未対応です。</div>
+  </div>
   <div class="asr-help">音声に含まれる可能性のある語句をカンマで区切って入力します。ヒントが誤った単語を誘導する場合もあります。録音開始時の設定が使用されます。</div>
 </details>
 <button id="start" class="btn primary start" disabled type="button">文字起こしを開始</button>
@@ -139,7 +145,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
 </section>
 </div>
 </main>
-<footer>Rumble-2-Flash by Reson8 / Haas-ja-v1.0-dialogue by DeNA・Third Intelligence（Apache-2.0、非公式ONNX変換: mikasa0231）を利用した非公式ローカルアプリ。録音や音声は外部APIへ送信されません。Clear選択時のみSDKがライセンス確認の通信を行います。
+<footer>Rumble-2-Flash by Reson8 / Haas-ja-v1.0-dialogue by DeNA・Third Intelligence（非公式ONNX変換: mikasa0231）/ Haas-ja-v1.5 by Third Intelligence（公式ONNX・Apache-2.0）を利用した非公式ローカルアプリ。録音や音声は外部APIへ送信されません。Clear選択時のみSDKがライセンス確認の通信を行います。
 <a href="https://desertant.com" target="_blank" rel="noopener noreferrer">Powered by Desert Ant Labs</a>。</footer>
 <script src="/static/app.js"></script>
 <script src="/static/live.js"></script>

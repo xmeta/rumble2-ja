@@ -18,7 +18,7 @@ EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get(
 ))
 WAV = ROOT / "testdata" / "short-ja.wav"
 MODEL = os.environ.get("RUMBLE_TEST_MODEL", "rumble")
-assert MODEL in {"rumble", "haas"}
+assert MODEL in {"rumble", "haas", "haas_v15"}
 
 
 def main():
@@ -59,6 +59,9 @@ def main():
         if MODEL == "haas":
             health = requests.get(base + "/api/health?model=haas", timeout=5).json()
             assert health["haas_available"] and health["model"] == "dena-ai/Haas-ja-v1.0-dialogue", health
+        elif MODEL == "haas_v15":
+            health = requests.get(base + "/api/health?model=haas_v15", timeout=5).json()
+            assert health["haas_v15_available"] and health["model"] == "third-intelligence/Haas-ja-v1.5", health
         with WAV.open("rb") as file:
             response = requests.post(
                 base + "/api/transcribe",
@@ -94,7 +97,7 @@ def main():
         with connect(f"ws://127.0.0.1:{port}/api/live",
                      origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
             ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,"model":MODEL,
-                                "filler":True,"vocabulary":"Rumble, Silero VAD",
+                                "filler":True,"vocabulary":"Rumble" if MODEL=="haas_v15" else "Rumble, Silero VAD",
                                 "final_pass":True}))
             for pos in range(0, len(pcm), 4096):
                 ws.send(pcm[pos:pos+4096].astype("<f4").tobytes())
@@ -121,7 +124,7 @@ def main():
         with connect(f"ws://127.0.0.1:{port}/api/live",
                      origin=f"http://127.0.0.1:{port}", open_timeout=20) as ws:
             ws.send(json.dumps({"type":"start","language":"ja","sample_rate":16000,"model":MODEL,
-                                "filler":True,"vocabulary":"Rumble, Silero VAD",
+                                "filler":True,"vocabulary":"Rumble" if MODEL=="haas_v15" else "Rumble, Silero VAD",
                                 "final_pass":True}))
             for pos in range(0,len(repeated),4096):
                 ws.send(repeated[pos:pos+4096].astype("<f4").tobytes())

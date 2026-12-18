@@ -123,7 +123,7 @@ jobs:
             fastapi "uvicorn[standard]" websockets python-multipart `
             numpy scipy pydantic transformers==5.25.0 kernels==0.19.1 safetensors sentencepiece `
             huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx `
-            silero-vad==6.2.1 sherpa-onnx==2.0.1 inworld-voice-isolation==1.0.0
+            silero-vad==6.2.1 sherpa-onnx==2.0.1 onnxruntime==1.24.3 inworld-voice-isolation==1.0.0
 
       - name: Download FFmpeg (LGPL win64)
         shell: pwsh
@@ -193,7 +193,7 @@ jobs:
           $result = Get-Content -LiteralPath $report -Raw
           Write-Host $result
           $parsed = $result | ConvertFrom-Json
-          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data) { throw 'Frozen ASR runtime verification failed' }
+          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data -or -not $parsed.haas_v15_runtime) { throw 'Frozen ASR runtime verification failed' }
 
       - name: Reclaim disk space before packaging
         shell: pwsh
