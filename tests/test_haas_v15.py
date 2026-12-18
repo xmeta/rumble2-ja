@@ -153,10 +153,13 @@ def test_native_stream_rejects_bad_audio_and_drains(monkeypatch):
         session.append_bytes(np.ones(2, dtype="<f4").tobytes())
 
 
-def test_focus_upload_rejects_bad_types_and_malformed_tokens():
+def test_focus_upload_rejects_bad_types_and_malformed_tokens(monkeypatch):
+    monkeypatch.setattr(server.haas_v15_engine, "available", lambda: False)
     client = TestClient(server.app)
     assert client.post("/api/models/haas_v15/focus", files={
         "audio": ("fake.exe", b"MZ", "application/octet-stream")}).status_code == 400
+    assert client.post("/api/models/haas_v15/focus", files={
+        "audio": ("clip.wav", b"invalid", "audio/wav")}).status_code == 409
     assert client.post("/api/transcribe", data={
         "model": "haas_v15", "focus_token": "not-a-token"}, files={
         "audio": ("clip.wav", b"invalid", "audio/wav")}).status_code == 400

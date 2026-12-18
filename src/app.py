@@ -387,11 +387,11 @@ def health(model: str = "rumble"):
 @app.post("/api/models/haas_v15/focus")
 async def enroll_haas_v15_focus(audio: UploadFile = File(...)):
     """Create a short-lived in-memory voiceprint; never save speaker audio."""
-    if not haas_v15_engine.available():
-        raise HTTPException(409, "Haas-ja-v1.5モデルの取得が必要です")
     suffix = Path((audio.filename or "").replace("\\", "/")).suffix.lower()
     if suffix not in EXTENSIONS:
         raise HTTPException(400, "対応していない話者登録用音声形式です")
+    if not haas_v15_engine.available():
+        raise HTTPException(409, "Haas-ja-v1.5モデルの取得が必要です")
     with jobs_lock:
         if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
             raise HTTPException(409, "別の認識処理の終了後に話者登録してください")
