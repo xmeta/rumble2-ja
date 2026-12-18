@@ -188,6 +188,15 @@ def test_verified_admission_and_staged_failure(monkeypatch, tmp_path):
     corrupt = False
     assert h.download_haas_v15(tmp_path) == root
     assert engine.available()
+    original = h.verify_download_hashes
+    calls = []
+    def counted(path):
+        calls.append(path)
+        return original(path)
+    monkeypatch.setattr(h, "verify_download_hashes", counted)
+    for _ in range(10):
+        assert engine.available()
+    assert calls == []
     (root/"decoder.bin").write_bytes(b"wrong")
     assert not engine.available()
     with pytest.raises(RuntimeError):
@@ -226,3 +235,66 @@ def test_job_releases_speaker(monkeypatch, tmp_path, outcome):
     server.run_job(job)
     assert job.state == outcome
     assert job.speaker is None
+
+
+def test_live_load_error_closes_without_client_disconnect(monkeypatch):
+    import weakref
+    from starlette.websockets import WebSocketDisconnect
+    token = "e" * 32
+    vector = np.ones(192, dtype=np.float32)
+    ref = weakref.ref(vector)
+    server.store_focus_token(token, vector)
+    del vector
+    def fail():
+        raise RuntimeError("forced load failure")
+    monkeypatch.setattr(server.haas_v15_engine, "load", fail)
+    with TestClient(server.app).websocket_connect("/api/live") as ws:
+        ws.send_json({"type":"start", "language":"ja", "sample_rate":16000,
+                      "model":"haas_v15", "focus_token":token})
+        assert ws.receive_json()["type"] == "loading"
+        assert ws.receive_json()["type"] == "error"
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+        deadline = time.monotonic() + 2
+        while (server.live_gate["active"] or ref() is not None) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not server.live_gate["active"]
+        assert ref() is None
+
+
+@pytest.mark.parametrize("command", ["stop", "cancel", "disconnect"])
+def test_live_focus_release_on_exit(monkeypatch, command):
+    import weakref
+    from starlette.websockets import WebSocketDisconnect
+    token = "f" * 32
+    vector = np.ones(192, dtype=np.float32)
+    ref = weakref.ref(vector)
+    server.store_focus_token(token, vector)
+    del vector
+    class FakeStream:
+        text = ""
+        def flush(self): return ""
+    monkeypatch.setattr(server.haas_v15_engine, "load", lambda: None)
+    monkeypatch.setattr(server.haas_v15_engine, "model", SimpleNamespace(make_stream_session=lambda **kw: FakeStream()))
+    with TestClient(server.app).websocket_connect("/api/live") as ws:
+        ws.send_json({"type":"start", "language":"ja", "sample_rate":16000,
+                      "model":"haas_v15", "focus_token":token})
+        assert ws.receive_json()["type"] == "loading"
+        assert ws.receive_json()["type"] == "ready"
+        if command == "disconnect":
+            ws.close()
+            deadline = time.monotonic() + 2
+            while server.live_gate["active"] and time.monotonic() < deadline:
+                time.sleep(0.01)
+        else:
+            ws.send_json({"type":command})
+            if command == "stop":
+                assert ws.receive_json()["type"] == "finalizing"
+                assert ws.receive_json()["type"] == "finished"
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
+    deadline = time.monotonic() + 2
+    while (server.live_gate["active"] or ref() is not None) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not server.live_gate["active"]
+    assert ref() is None

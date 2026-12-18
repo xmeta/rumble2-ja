@@ -384,6 +384,8 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
         await ws.accept()
         active = False
         sender_task = None
+        receive_task = None
+        speaker = None
         session = None
         loop = asyncio.get_running_loop()
         outbound: asyncio.Queue[dict] = asyncio.Queue()
@@ -423,6 +425,7 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
                     speaker=speaker)
             else:
                 session = LiveStream(sample_rate, start["language"], recognizer, emit, options)
+            speaker = None
             with jobs_lock:
                 if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
                     raise LiveError("他の音声認識を処理中です。完了後に再試行してください。")
@@ -431,7 +434,13 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
             sender_task = asyncio.create_task(sender())
             session.start()
             while True:
-                msg = await ws.receive()
+                receive_task = asyncio.create_task(ws.receive())
+                done, _ = await asyncio.wait({receive_task, sender_task}, return_when=asyncio.FIRST_COMPLETED)
+                if sender_task in done:
+                    await sender_task
+                    break
+                msg = receive_task.result()
+                receive_task = None
                 if msg["type"] == "websocket.disconnect":
                     session.abort()
                     break
@@ -472,11 +481,15 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
             except Exception:
                 pass
         finally:
+            speaker = None
             if session and not session.stopping:
                 session.abort()
+            if isinstance(session, HaasV15NativeLiveStream) and session.worker is None:
+                session.speaker = None
+            if receive_task is not None:
+                receive_task.cancel()
             if sender_task:
                 sender_task.cancel()
-                await asyncio.gather(sender_task, return_exceptions=True)
             if active:
                 # An in-flight GPU inference cannot be interrupted mid-generate.
                 # Retain the exclusivity gate until the worker really exits.
@@ -492,6 +505,7 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
                     threading.Thread(target=release_gate, daemon=True,
                                      name="rumble-live-release").start()
             try:
+                await asyncio.gather(*(t for t in (receive_task, sender_task) if t is not None), return_exceptions=True)
                 await ws.close()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 pass

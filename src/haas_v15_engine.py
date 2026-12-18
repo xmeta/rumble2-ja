@@ -137,6 +137,8 @@ class HaasV15Engine:
         self.model = None
         self.device = "CPU (Haas-ja-v1.5 ONNX INT8)"
         self._lock = threading.Lock()
+        self._health_lock = threading.Lock()
+        self._health_cache = {}
 
     def resolved_dir(self) -> Path | None:
         if complete(self.model_dir):
@@ -146,8 +148,32 @@ class HaasV15Engine:
             return fallback
         return None
 
+    @staticmethod
+    def _fingerprint(directory: Path):
+        try:
+            return tuple((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                         for name in HAAS_V15_FILES for st in [(directory / name).stat()])
+        except OSError:
+            return None
+
     def available(self) -> bool:
-        return self.resolved_dir() is not None
+        # Health is advisory; actual admission in load() always hashes all bytes.
+        fallback = self.fallback_dir if self.fallback_dir is not None else user_haas_v15_dir() / HAAS_V15_SUBDIR
+        with self._health_lock:
+            for directory in dict.fromkeys((self.model_dir, fallback)):
+                before = self._fingerprint(directory)
+                if before is None:
+                    self._health_cache.pop(directory, None)
+                    continue
+                cached = self._health_cache.get(directory)
+                if cached is None or cached[0] != before:
+                    valid = complete(directory)
+                    after = self._fingerprint(directory)
+                    cached = (before, valid and before == after)
+                    self._health_cache[directory] = cached
+                if cached[1]:
+                    return True
+        return False
 
     def load(self) -> None:
         with self._lock:
