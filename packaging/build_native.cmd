@@ -8,9 +8,11 @@ set "TEMP=%REPO_ROOT%\_tmp"
 set "TMP=%REPO_ROOT%\_tmp"
 set "PIP_CACHE_DIR=%REPO_ROOT%\_tmp\pip"
 set "PYTHONUTF8=1"
-call .venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --noupx --name RumbleJapanese --paths "src" --add-data "static;static" --collect-submodules "transformers.models.qwen3_asr" --collect-data "transformers" --collect-data "kernels" --collect-data "silero_vad" --collect-all "webview" --collect-all "sherpa_onnx" --collect-binaries "torch" --hidden-import "pythonnet" --hidden-import "uvicorn.protocols.websockets.websockets_impl" src\windows_main.py
+call .venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --noupx --name RumbleJapanese --paths "src" --add-data "static;static" --collect-submodules "transformers.models.qwen3_asr" --collect-data "transformers" --collect-data "kernels" --collect-data "silero_vad" --collect-all "webview" --collect-all "sherpa_onnx" --collect-all "onnxruntime" --collect-binaries "torch" --hidden-import "pythonnet" --hidden-import "uvicorn.protocols.websockets.websockets_impl" src\windows_main.py
 if errorlevel 1 exit /b 1
 copy /y ffmpeg.exe dist\RumbleJapanese\ffmpeg.exe >nul
+if not exist dist\RumbleJapanese\licenses mkdir dist\RumbleJapanese\licenses
+copy /y licenses\Haas-ASR-APACHE-2.0.txt dist\RumbleJapanese\licenses\Haas-ASR-APACHE-2.0.txt >nul
 if not exist dist\RumbleJapanese\model mkdir dist\RumbleJapanese\model
 xcopy /y /s /e /q model dist\RumbleJapanese\model >nul
 .venv\Scripts\python.exe -c "from importlib.metadata import distribution; from pathlib import Path; import shutil; d=distribution('silero-vad'); p=next(x for x in d.files if str(x).endswith('licenses/LICENSE')); shutil.copyfile(d.locate_file(p), Path('dist/RumbleJapanese/SILERO_VAD_LICENSE.txt'))"

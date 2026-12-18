@@ -257,6 +257,10 @@
     status('マイクの準備中', 0);
     try {
       validateClear();
+      if($('asrModel').value==='haas_v15' && $('asrFocusFile').files.length &&
+         $('asrNoiseReduction').checked && $('asrNoiseModel').value==='inworld')
+        throw Error('ライブのFocusモードとInworldノイズ除去は同時に使用できません');
+      const focusToken=await uploadHaasFocus();
       useClear=$('asrNoiseReduction').checked && $('asrNoiseModel').value==='clear';
       if (useClear) {
         setLiveStatus('Clearモデルを読み込んでいます（初回は時間がかかります）');
@@ -310,7 +314,7 @@
             filler:$('asrFiller').checked, verbatim:$('asrVerbatim').checked,
             digits:$('asrDigits').checked, final_pass:$('asrFinalPass').checked,
             vocabulary:$('asrVocabulary').value,
-            noise_reduction:isolate
+            noise_reduction:isolate,focus_token:focusToken
           }));
           audioSource.connect(worklet);
           // The silent output keeps the worklet processing without feedback.

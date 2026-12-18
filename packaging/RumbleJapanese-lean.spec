@@ -25,8 +25,9 @@ EXCLUDED_OPTIONAL = [
     # Import graphs pulled in by optional notebook/analysis pipelines:
     "llvmlite", "numba", "cv2", "pandas", "sklearn", "matplotlib",
     "seaborn", "plotly", "pycountry", "timm",
-    # We use the prepacked TorchScript VAD, not ONNX:
-    "onnxruntime", "onnx",
+    # ONNX Runtime is required for Haas-ja-v1.5. The onnx exporter itself
+    # remains excluded; inference only needs onnxruntime.
+    "onnx",
     # Optional frameworks, model/task ecosystems and developer packages:
     "tensorflow", "tensorflow_probability", "keras", "jax", "jaxlib",
     "diffusers", "gradio", "gradio_client", "datasets",
@@ -39,24 +40,26 @@ EXCLUDED_OPTIONAL = [
 
 web_datas, web_binaries, web_hiddenimports = collect_all("webview")
 haas_datas, haas_binaries, haas_hiddenimports = collect_all("sherpa_onnx")
+ort_datas, ort_binaries, ort_hiddenimports = collect_all("onnxruntime")
 
 REPO_ROOT = Path(SPECPATH).resolve().parent
 
 a = Analysis(
     [str(REPO_ROOT / "src" / "windows_main.py")],
     pathex=[str(REPO_ROOT / "src")],
-    binaries=collect_dynamic_libs("torch") + web_binaries + haas_binaries,
-    datas=[(str(REPO_ROOT / "static"), "static")]
+    binaries=collect_dynamic_libs("torch") + web_binaries + haas_binaries + ort_binaries,
+    datas=[(str(REPO_ROOT / "static"), "static"),
+           (str(REPO_ROOT / "licenses" / "Haas-ASR-APACHE-2.0.txt"), "licenses")]
         + collect_data_files("transformers")
         # Transformers 5.25+ imports kernels; its JSON dependency table is
         # opened by file path at runtime and is not part of PyInstaller's PYZ.
         + collect_data_files("kernels")
         + collect_data_files("silero_vad")
-        + web_datas + haas_datas,
+        + web_datas + haas_datas + ort_datas,
     hiddenimports=[
         "pythonnet",
         "uvicorn.protocols.websockets.websockets_impl",
-    ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports + haas_hiddenimports,
+    ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports + haas_hiddenimports + ort_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

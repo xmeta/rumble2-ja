@@ -7,6 +7,7 @@ scipy
 pydantic
 httpx
 huggingface_hub
+onnxruntime==1.24.3
 pytest
 silero-vad==6.2.1
 inworld-voice-isolation==1.0.0

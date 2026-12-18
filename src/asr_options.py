@@ -35,7 +35,7 @@ class TranscriptionOptions:
         if any(type(option) is not bool for option in
                (filler, verbatim, digits, final_pass, noise_reduction)):
             raise ValueError("認識オプションが不正です")
-        if model not in ("rumble", "haas"):
+        if model not in ("rumble", "haas", "haas_v15"):
             raise ValueError("認識モデルが不正です")
         if not isinstance(vocabulary, str):
             raise ValueError("専門用語リストが文字列ではありません")

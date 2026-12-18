@@ -46,6 +46,9 @@ def verify_runtime(report_path: Path) -> int:
         import transformers
         from transformers import AutoProcessor, AutoModelForMultimodalLM
         from transformers.models.qwen3_asr import modeling_qwen3_asr
+        import onnxruntime
+        from ondevice.onnx.run import OnnxTranscriber
+        from ondevice.onnx.boosting import Vocabulary
 
         # Import the exact module that reads kernels' packaged dependency JSON.
         # Older Transformers releases do not require kernels.
@@ -56,7 +59,10 @@ def verify_runtime(report_path: Path) -> int:
             report["kernels_dependency_data"] = None
         assert AutoProcessor is not None and AutoModelForMultimodalLM is not None
         assert modeling_qwen3_asr is not None and torch.zeros(1).item() == 0
-        report.update(ok=True, transformers=transformers.__version__, torch=torch.__version__)
+        assert OnnxTranscriber is not None and Vocabulary is not None
+        assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
+        report.update(ok=True, transformers=transformers.__version__, torch=torch.__version__,
+                      onnxruntime=onnxruntime.__version__, haas_v15_runtime=True)
     except Exception:
         report["error"] = traceback.format_exc()
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -21,16 +21,23 @@ function error(msg){$('error').textContent=msg||'';}
 function status(msg, pct){$('statusText').textContent=msg;$('progressValue').textContent=pct+'%';$('bar').style.width=pct+'%';}
 function updateAsrModel(){
   const haas=$('asrModel').value==='haas';
-  if(haas)$('language').value='ja';
-  $('language').disabled=busy||haas;
-  for(const id of ['asrFiller','asrVerbatim','asrDigits','asrFinalPass','asrVocabulary'])$(id).disabled=busy||haas;
-  $('asrModelInfo').textContent=haas?'日本語専用・CPU推論。Rumble専用の詳細設定は適用されません。':'Rumbleの認識設定を利用できます。';
+  const v15=$('asrModel').value==='haas_v15';
+  if(haas||v15)$('language').value='ja';
+  $('language').disabled=busy||haas||v15;
+  for(const id of ['asrFiller','asrDigits','asrFinalPass'])$(id).disabled=busy||haas||v15;
+  for(const id of ['asrVerbatim','asrVocabulary'])$(id).disabled=busy||haas;
+  $('asrFocusRow').hidden=!v15;
+  $('asrFocusFile').disabled=busy||!v15;
+  // This checkbox is the common verbatim/intended control for v1.5;
+  // leave it enabled on v1.5 and freeze only settings unsupported by the model.
+  $('asrModelInfo').textContent=v15?'日本語専用・CPU推論。言い直しを残す（逐語）/整文、単語辞書を設定できます。':haas?'日本語専用・CPU推論。Rumble専用の詳細設定は適用されません。':'Rumbleの認識設定を利用できます。';
 }
 function modelHealth(){return '/api/health?model='+encodeURIComponent($('asrModel').value);}
 let modelDlTimer=null, latestModelHealth=null, modelDlPending=false, healthRequest=0;
 function recognitionBlocked(){
   if(!latestModelHealth||modelDlPending||latestModelHealth.model_download?.active)return true;
-  return $('asrModel').value==='haas'?!latestModelHealth.haas_available:!latestModelHealth.rumble_available;
+  const model=$('asrModel').value;
+  return model==='haas'?!latestModelHealth.haas_available:model==='haas_v15'?!latestModelHealth.haas_v15_available:!latestModelHealth.rumble_available;
 }
 function updateRecognitionButtons(){
   $('start').disabled=busy||!selectedFile||recognitionBlocked();
@@ -40,16 +47,22 @@ function syncModelButtons(d){
   latestModelHealth=d;
   const dl=d.model_download||{};
   const haasSelected=$('asrModel').value==='haas';
+  const v15Selected=$('asrModel').value==='haas_v15';
   const locked=!!dl.active||modelDlPending||busy;
   updateAsrModel();
   noiseSettings();
-  $('downloadRumbleBtn').hidden=haasSelected||!!d.rumble_available;
+  $('downloadRumbleBtn').hidden=haasSelected||v15Selected||!!d.rumble_available;
   $('downloadRumbleBtn').disabled=locked;
-  if(!haasSelected){
+  if(!haasSelected&&!v15Selected){
     $('asrModelInfo').textContent=d.rumble_available?'Rumble-2-Flash 取得済み。ローカルで認識します。':(dl.active&&dl.target==='rumble')?'Rumble-2-Flashをダウンロードしています…':'Rumble-2-Flashが未取得です。下のボタンからダウンロードしてください。';
   }
   $('downloadHaasBtn').hidden=!(haasSelected&&!d.haas_available);
   $('downloadHaasBtn').disabled=locked;
+  $('downloadHaasV15Btn').hidden=!(v15Selected&&!d.haas_v15_available);
+  $('downloadHaasV15Btn').disabled=locked;
+  if(v15Selected){
+    $('asrModelInfo').textContent=d.haas_v15_available?'Haas-ja-v1.5取得済み。逐語/整文と辞書を利用できます。':(dl.active&&dl.target==='haas_v15')?'Haas-ja-v1.5をダウンロードしています…':'Haas-ja-v1.5が未配置です。下のボタンから取得できます。';
+  }
   if(haasSelected&&!d.haas_available){
     $('asrModelInfo').textContent=(dl.active&&dl.target==='haas')?'Haasモデルをダウンロードしています…':'Haasモデルが未配置です。下のボタンからダウンロードできます。';
   }
@@ -91,6 +104,18 @@ async function triggerModelDownload(name){
 }
 $('downloadRumbleBtn').onclick=()=>triggerModelDownload('rumble');
 $('downloadHaasBtn').onclick=()=>triggerModelDownload('haas');
+$('downloadHaasV15Btn').onclick=()=>triggerModelDownload('haas_v15');
+async function uploadHaasFocus(){
+  if($('asrModel').value!=='haas_v15')return '';
+  const file=$('asrFocusFile').files[0];
+  if(!file)return '';
+  if(file.size>16*1024*1024)throw Error('話者登録用ファイルは16MB以下にしてください');
+  const data=new FormData();
+  data.append('audio',file,file.name);
+  const result=await request('/api/models/haas_v15/focus',{method:'POST',body:data});
+  if(typeof result.focus_token!=='string')throw Error('話者登録の結果が不正です');
+  return result.focus_token;
+}
 $('downloadInworldBtn').onclick=()=>triggerModelDownload('inworld');
 $('asrModel').addEventListener('change',()=>{
   if(latestModelHealth)syncModelButtons(latestModelHealth);else updateAsrModel();
@@ -177,6 +202,8 @@ $('start').onclick=async()=>{
     data.append('final_pass',String($('asrFinalPass').checked));
     data.append('vocabulary',$('asrVocabulary').value);
     data.append('noise_reduction',String($('asrNoiseReduction').checked && $('asrNoiseModel').value==='inworld'));
+    const focusToken=await uploadHaasFocus();
+    if(focusToken)data.append('focus_token',focusToken);
     const response=await request('/api/transcribe',{method:'POST',body:data});
     jobId=response.job_id;await poll();if(jobId)polling=setInterval(poll,900);
   }catch(e){error(e.message);setBusy(false);status('エラー',0);}

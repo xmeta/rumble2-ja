@@ -11,6 +11,7 @@ import logging
 import math
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -48,6 +49,146 @@ class Segment:
     number: int
     end_seconds: float
     end_samples: int
+
+
+class HaasV15NativeLiveStream:
+    """Bounded, worker-driven Haas v1.5 native incremental ASR (16-kHz PCM).
+
+    Unlike rolling offline inference, each model frame is decoded once through
+    the upstream buffered-streaming API. Phrase boundaries are committed once.
+    """
+
+    def __init__(self, sample_rate: int, language: str, engine: object,
+                 emit: Callable[[dict], None], options: TranscriptionOptions,
+                 speaker: np.ndarray | None = None):
+        if sample_rate != SAMPLE_RATE or language not in {"ja", "auto"}:
+            raise LiveError("Haas-ja-v1.5ネイティブ配信は16kHzの日本語音声に対応します")
+        self.sample_rate = sample_rate
+        self.engine = engine
+        self.emit = emit
+        self.options = options
+        self.speaker = speaker
+        self.pending: queue.Queue[np.ndarray] = queue.Queue(maxsize=32)
+        self.finished = threading.Event()
+        self.cancelled = threading.Event()
+        self.drain_complete = threading.Event()
+        self.stopping = False
+        self.total_samples = 0
+        self.worker: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self.worker is not None:
+            raise LiveError("録音は既に開始されています")
+        try:
+            self.worker = threading.Thread(target=self._run, name="haas-v15-live", daemon=True)
+            self.worker.start()
+        except Exception as exc:
+            self.worker = None
+            self.abort()
+            self.speaker = None
+            self.finished.set()
+            raise LiveError("認識ワーカーを起動できませんでした") from exc
+
+    def append_bytes(self, payload: bytes) -> None:
+        if self.stopping or self.cancelled.is_set():
+            raise LiveError("録音は終了しています")
+        if not payload or len(payload) % 4:
+            raise LiveError("PCM形式が不正です")
+        if len(payload) > self.sample_rate * 4 * MAX_PACKET_SEC:
+            raise LiveError("1回の音声パケットが大きすぎます")
+        audio = np.frombuffer(payload, dtype="<f4")
+        if not np.isfinite(audio).all() or np.max(np.abs(audio)) > 1.1:
+            raise LiveError("PCM音声の値が不正です")
+        if self.total_samples + audio.size > MAX_SESSION_SEC * SAMPLE_RATE:
+            raise LiveError("録音は3時間以内にしてください")
+        try:
+            self.pending.put_nowait(audio.copy())
+        except queue.Full as exc:
+            raise LiveError("認識が録音に追いつきません。録音を停止して結果を保存してください") from exc
+        self.total_samples += audio.size
+
+    def stop(self) -> None:
+        if self.stopping:
+            return
+        self.stopping = True
+        self.emit({"type": "finalizing", "queued": self.pending.qsize()})
+        self.drain_complete.set()
+
+    def abort(self) -> None:
+        self.cancelled.set()
+        self.stopping = True
+        self.drain_complete.set()
+
+    def _run(self) -> None:
+        try:
+            self.emit({"type": "loading", "message": "Haas-ja-v1.5を読み込んでいます"})
+            self.engine.load()
+            from ondevice.common.live import LiveSession
+            from haas_v15_engine import _vocabulary
+            from noise_preprocess import INFERENCE_LOCK
+
+            mode = "verbatim" if self.options.verbatim else "intended"
+            vocabulary = _vocabulary(self.options.vocabulary)
+            model = self.engine.model
+            session = LiveSession(
+                lambda audio: model.transcribe(audio, mode=mode, vocabulary=vocabulary,
+                                               speaker=self.speaker),
+                method="stream",
+                open_stream=lambda: model.make_stream_session(
+                    chunk=2, right=8, mode=mode, vocabulary=vocabulary,
+                    speaker=self.speaker),
+            )
+            self.emit({"type": "ready", "message": "Haas-ja-v1.5ネイティブ配信を開始しました"})
+            prior_draft = ""
+            committed = 0
+            revision = 0
+
+            def publish(started: float) -> None:
+                nonlocal prior_draft, committed, revision
+                while committed < len(session.phrases):
+                    phrase = session.phrases[committed]
+                    committed += 1
+                    self.emit({"type": "commit", "text": phrase.text,
+                               "number": committed, "revision": revision,
+                               "reason": "native_silence", "agreement_prefix": ""})
+                    prior_draft = ""
+                draft = session.open_text.strip()
+                if draft and draft != prior_draft:
+                    revision += 1
+                    self.emit({"type": "partial", "text": draft,
+                               "number": committed + 1, "revision": revision,
+                               "revised": bool(prior_draft), "clips_in_window": 1,
+                               "agreement_prefix": "", "pass": "native_stream",
+                               "audio_end_seconds": round(self.total_samples / SAMPLE_RATE, 2),
+                               "processing_ms": round((time.monotonic() - started) * 1000),
+                               "remaining": self.pending.qsize()})
+                prior_draft = draft
+
+            while not self.cancelled.is_set():
+                try:
+                    chunk = self.pending.get(timeout=0.08)
+                except queue.Empty:
+                    if self.drain_complete.is_set():
+                        break
+                    continue
+                started = time.monotonic()
+                with INFERENCE_LOCK:
+                    session.push(chunk)
+                    while session.step():
+                        publish(started)
+                    publish(started)
+            if not self.cancelled.is_set():
+                with INFERENCE_LOCK:
+                    session.flush()
+                    publish(time.monotonic())
+                self.emit({"type": "finished", "segments": committed,
+                           "revisions": revision, "committed_windows": committed})
+        except Exception as exc:
+            logger.exception("Haas v1.5 native microphone transcription failed")
+            self.emit({"type": "error", "message": str(exc)[:600]})
+        finally:
+            self.speaker = None
+            self.finished.set()
 
 
 class LiveStream:
@@ -92,8 +233,14 @@ class LiveStream:
     def start(self) -> None:
         if self.worker is not None:
             raise LiveError("すでに録音中です")
-        self.worker = threading.Thread(target=self._run, name="rumble-live", daemon=True)
-        self.worker.start()
+        try:
+            self.worker = threading.Thread(target=self._run, name="rumble-live", daemon=True)
+            self.worker.start()
+        except Exception as exc:
+            self.worker = None
+            self.abort()
+            self.finished.set()
+            raise LiveError("認識ワーカーを起動できませんでした") from exc
 
     def _enqueue(self, raw: np.ndarray, end_samples: int) -> None:
         # The speech detector, not RMS volume, decides whether ASR is needed.
@@ -229,7 +376,8 @@ class LiveStream:
             self.finished.set()
 
 
-def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live_gate: dict, *, select_engine=None) -> None:
+def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live_gate: dict,
+                        *, select_engine=None, consume_focus=None) -> None:
     """Attach the live socket with atomic mutual exclusion from file jobs."""
 
     @app.websocket("/api/live")
@@ -249,6 +397,8 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
         await ws.accept()
         active = False
         sender_task = None
+        receive_task = None
+        speaker = None
         session = None
         loop = asyncio.get_running_loop()
         outbound: asyncio.Queue[dict] = asyncio.Queue()
@@ -273,9 +423,22 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
             try:
                 options = TranscriptionOptions.from_ws(start)
                 recognizer = select_engine(options, start["language"]) if select_engine else engine
+                if start.get("focus_token") and options.noise_reduction:
+                    raise ValueError("FocusモードとInworldノイズ除去はライブでは同時使用できません")
+                speaker = (consume_focus(start.get("focus_token", ""), options.model)
+                           if consume_focus is not None else None)
             except ValueError as exc:
                 raise LiveError(str(exc)) from exc
-            session = LiveStream(sample_rate, start["language"], recognizer, emit, options)
+            # Haas v1.5's upstream unified ONNX streaming path is genuinely
+            # incremental. With Inworld enabled we retain the established
+            # 48-kHz denoise + Silero VAD/rolling pipeline instead.
+            if options.model == "haas_v15" and not options.noise_reduction:
+                session = HaasV15NativeLiveStream(
+                    sample_rate, start["language"], recognizer, emit, options,
+                    speaker=speaker)
+            else:
+                session = LiveStream(sample_rate, start["language"], recognizer, emit, options)
+            speaker = None
             with jobs_lock:
                 if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
                     raise LiveError("他の音声認識を処理中です。完了後に再試行してください。")
@@ -284,7 +447,13 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
             sender_task = asyncio.create_task(sender())
             session.start()
             while True:
-                msg = await ws.receive()
+                receive_task = asyncio.create_task(ws.receive())
+                done, _ = await asyncio.wait({receive_task, sender_task}, return_when=asyncio.FIRST_COMPLETED)
+                if sender_task in done:
+                    await sender_task
+                    break
+                msg = receive_task.result()
+                receive_task = None
                 if msg["type"] == "websocket.disconnect":
                     session.abort()
                     break
@@ -325,11 +494,15 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
             except Exception:
                 pass
         finally:
+            speaker = None
             if session and not session.stopping:
                 session.abort()
+            if isinstance(session, HaasV15NativeLiveStream) and session.worker is None:
+                session.speaker = None
+            if receive_task is not None:
+                receive_task.cancel()
             if sender_task:
                 sender_task.cancel()
-                await asyncio.gather(sender_task, return_exceptions=True)
             if active:
                 # An in-flight GPU inference cannot be interrupted mid-generate.
                 # Retain the exclusivity gate until the worker really exits.
@@ -345,6 +518,7 @@ def install_live_routes(app, engine, jobs: dict, jobs_lock: threading.Lock, live
                     threading.Thread(target=release_gate, daemon=True,
                                      name="rumble-live-release").start()
             try:
+                await asyncio.gather(*(t for t in (receive_task, sender_task) if t is not None), return_exceptions=True)
                 await ws.close()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 pass

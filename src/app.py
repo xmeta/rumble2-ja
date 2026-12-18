@@ -29,6 +29,7 @@ from security import (
     is_allowed_origin,
 )
 from haas_engine import HaasEngine, HAAS_MODEL_ID, download_haas_model
+from haas_v15_engine import HaasV15Engine, HAAS_V15_MODEL_ID, download_haas_v15
 from noise_preprocess import INFERENCE_LOCK, download_voice_models, model_ready, reduce_file_chunk
 from rumble_model import MODEL_ID, MISSING_MODEL, download_rumble_model, resolved_dir as rumble_model_dir
 
@@ -55,6 +56,7 @@ class Job:
     source: Path
     directory: Path
     options: TranscriptionOptions = field(default_factory=TranscriptionOptions)
+    speaker: np.ndarray | None = field(default=None, repr=False)
     state: str = "queued"
     message: str = "処理待ち"
     progress: int = 0
@@ -78,6 +80,9 @@ class Job:
 
 jobs: dict[str, Job] = {}
 jobs_lock = threading.Lock()
+focus_lock = threading.Lock()
+focus_tokens: dict[str, tuple[float, np.ndarray]] = {}
+FOCUS_TTL_SECONDS = 300
 in_flight_uploads = 0
 live_gate = {"active": False}
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rumble")
@@ -164,9 +169,14 @@ class ModelEngine:
 
 engine = ModelEngine()
 haas_engine = HaasEngine(APP_HOME / "haas_model")
+haas_v15_engine = HaasV15Engine(APP_HOME / "haas_v15" / "Haas-ja-v1.5-int8")
 
 
 def select_engine(options: TranscriptionOptions, language: str):
+    if options.model == "haas_v15":
+        if language not in {"ja", "auto"}:
+            raise ValueError("Haas-ja-v1.5は日本語専用です")
+        return haas_v15_engine
     if options.model == "haas":
         if language not in {"ja", "auto"}:
             raise ValueError("Haasは日本語専用です")
@@ -179,6 +189,46 @@ def select_live_engine(options: TranscriptionOptions, language: str):
     if options.model == "rumble" and recognizer.model is None and rumble_model_dir() is None:
         raise ValueError(MISSING_MODEL)
     return recognizer
+
+
+def expire_focus_token(token: str, created: float) -> None:
+    with focus_lock:
+        entry = focus_tokens.get(token)
+        if entry is not None and entry[0] == created:
+            focus_tokens.pop(token, None)
+
+
+def store_focus_token(token: str, speaker: np.ndarray) -> None:
+    with focus_lock:
+        now = time.monotonic()
+        for old, (created, _) in list(focus_tokens.items()):
+            if now - created >= FOCUS_TTL_SECONDS:
+                focus_tokens.pop(old, None)
+        if len(focus_tokens) >= 8:
+            raise HTTPException(429, "話者登録の保留が多すぎます。後で再試行してください")
+        focus_tokens[token] = (now, speaker)
+        timer = threading.Timer(FOCUS_TTL_SECONDS, expire_focus_token, args=(token, now))
+        timer.daemon = True
+        timer.start()
+
+
+def consume_focus_token(token: str, model: str) -> np.ndarray | None:
+    """One-shot, in-memory voiceprint lookup. No audio or embedding is persisted."""
+    if type(token) is not str:
+        raise ValueError("Focusモードの指定が不正です")
+    if not token:
+        return None
+    if model != "haas_v15" or len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+        raise ValueError("Focusモードの指定が不正です")
+    with focus_lock:
+        now = time.monotonic()
+        for old, (created, _) in list(focus_tokens.items()):
+            if now - created > FOCUS_TTL_SECONDS:
+                focus_tokens.pop(old, None)
+        result = focus_tokens.pop(token, None)
+    if result is None:
+        raise ValueError("話者登録が見つからないか、有効期限が切れています。再登録してください")
+    return result[1]
 
 
 def convert_to_wav(source: Path, destination: Path,
@@ -253,7 +303,11 @@ def run_job(job: Job) -> None:
                 if job.cancelled.is_set():
                     raise Cancelled()
                 job.message = f"文字起こし中：{i+1}/{job.chunks_total} 区間"
-            phrase = recognizer.transcribe(audio, job.language, job.options)
+            if job.options.model == "haas_v15":
+                phrase = recognizer.transcribe(audio, job.language, job.options,
+                                              speaker=job.speaker)
+            else:
+                phrase = recognizer.transcribe(audio, job.language, job.options)
             if phrase:
                 job.text += ("\n" if job.text else "") + phrase
             job.chunks_done = i + 1
@@ -268,6 +322,7 @@ def run_job(job: Job) -> None:
             error += "\nGPUメモリが不足しています。他のGPUアプリを閉じるか、RUMBLE_DEVICE=cpu で起動してください。"
         job.state, job.message, job.error = "error", "失敗しました", error[:900]
     finally:
+        job.speaker = None
         shutil.rmtree(job.directory, ignore_errors=True)
 
 
@@ -335,14 +390,15 @@ def manifest():
 
 @app.get("/api/health")
 def health(model: str = "rumble"):
-    selected = haas_engine if model == "haas" else engine
+    selected = {"haas": haas_engine, "haas_v15": haas_v15_engine}.get(model, engine)
     with download_lock:
         dl = dict(model_download_state)
-    return {"ok": True, "model": HAAS_MODEL_ID if model == "haas" else MODEL_ID,
+    return {"ok": True, "model": {"haas": HAAS_MODEL_ID, "haas_v15": HAAS_V15_MODEL_ID}.get(model, MODEL_ID),
             "device": selected.device,
             "model_loaded": selected.model is not None,
             "rumble_available": rumble_model_dir() is not None,
             "haas_available": haas_engine.available(),
+            "haas_v15_available": haas_v15_engine.available(),
             "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
             "clear_available": all((ROOT / "static" / "clear-assets" / f).is_file()
                                    for f in ("clear-studio.tflite", "ClearWeb.wasm", "clear-web.js")),
@@ -350,10 +406,50 @@ def health(model: str = "rumble"):
             "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
 
 
+@app.post("/api/models/haas_v15/focus")
+async def enroll_haas_v15_focus(audio: UploadFile = File(...)):
+    """Create a short-lived in-memory voiceprint; never save speaker audio."""
+    suffix = Path((audio.filename or "").replace("\\", "/")).suffix.lower()
+    if suffix not in EXTENSIONS:
+        raise HTTPException(400, "対応していない話者登録用音声形式です")
+    if not haas_v15_engine.available():
+        raise HTTPException(409, "Haas-ja-v1.5モデルの取得が必要です")
+    with jobs_lock:
+        if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
+            raise HTTPException(409, "別の認識処理の終了後に話者登録してください")
+    try:
+        with tempfile.TemporaryDirectory(prefix="rumble_focus_") as temp:
+            source = Path(temp) / ("speaker" + suffix)
+            size = 0
+            with source.open("wb") as stream:
+                while chunk := await audio.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > 16 * 1024 * 1024:
+                        raise HTTPException(413, "話者登録音声は16MB以下にしてください")
+                    stream.write(chunk)
+            if not size:
+                raise HTTPException(400, "話者登録音声が空です")
+            wav = Path(temp) / "speaker-16k.wav"
+            _, duration = convert_to_wav(source, wav)
+            if not 0.5 <= duration <= 60.0:
+                raise HTTPException(400, "話者登録には0.5～60秒の音声が必要です")
+            with wave.open(str(wav), "rb") as stream:
+                samples = np.frombuffer(stream.readframes(stream.getnframes()),
+                                        dtype="<i2").astype(np.float32) / 32768.0
+            speaker = haas_v15_engine.enroll(samples)
+        token = uuid.uuid4().hex
+        store_focus_token(token, speaker)
+        return {"focus_token": token, "expires_in": FOCUS_TTL_SECONDS}
+    finally:
+        await audio.close()
+
+
 def _run_model_download(name: str) -> None:
     try:
         if name == "haas":
             download_haas_model()
+        elif name == "haas_v15":
+            download_haas_v15()
         elif name == "inworld":
             download_voice_models()
         elif name == "rumble":
@@ -378,7 +474,7 @@ def _run_model_download(name: str) -> None:
 
 @app.post("/api/models/{name}/download", status_code=202)
 def start_model_download(name: str):
-    if name not in {"rumble", "haas", "inworld"}:
+    if name not in {"rumble", "haas", "haas_v15", "inworld"}:
         raise HTTPException(400, "指定されたモデルはダウンロード対象外です")
     with download_lock:
         if model_download_state["active"]:
@@ -400,7 +496,8 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
                  filler: bool = Form(False), verbatim: bool = Form(True),
                  digits: bool = Form(True), vocabulary: str = Form(""),
                  final_pass: bool = Form(True),
-                 noise_reduction: bool = Form(False), model: str = Form("rumble")):
+                 noise_reduction: bool = Form(False), model: str = Form("rumble"),
+                 focus_token: str = Form("")):
     if language not in LANGUAGES:
         raise HTTPException(400, "言語設定が不正です")
     try:
@@ -438,8 +535,12 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
             raise HTTPException(400, "空のファイルです")
         if options.model == "rumble" and engine.model is None and rumble_model_dir() is None:
             raise HTTPException(409, MISSING_MODEL)
+        try:
+            speaker = consume_focus_token(focus_token, options.model)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         job = Job(id=uuid.uuid4().hex, name=filename, language=language,
-                  source=source, directory=directory, options=options)
+                  source=source, directory=directory, options=options, speaker=speaker)
         with jobs_lock:
             if live_gate["active"]:
                 raise HTTPException(409, "リアルタイム認識中はファイルを処理できません")
@@ -447,7 +548,13 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
             if active >= MAX_QUEUE:
                 raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
             jobs[job.id] = job
-        worker.submit(run_job, job)
+        try:
+            worker.submit(run_job, job)
+        except Exception:
+            job.speaker = None
+            with jobs_lock:
+                jobs.pop(job.id, None)
+            raise
         return {"job_id": job.id}
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
@@ -479,4 +586,5 @@ def cancel_job(job_id: str):
 
 # A single live capture session is mutually exclusive with queued file jobs.
 from live import install_live_routes
-install_live_routes(app, engine, jobs, jobs_lock, live_gate, select_engine=select_live_engine)
+install_live_routes(app, engine, jobs, jobs_lock, live_gate,
+                    select_engine=select_live_engine, consume_focus=consume_focus_token)

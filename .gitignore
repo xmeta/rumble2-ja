@@ -28,4 +28,6 @@ static/clear-assets/
 /haas_model/
 /dist_haas/
 /build_haas/
+/build_haas15/
+/dist_haas15/
 /haas_exe_test_result.json

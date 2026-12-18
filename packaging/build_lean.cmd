@@ -45,6 +45,8 @@ if /I "%RUMBLE_BUNDLE_ISOLATOR%"=="1" (
     if errorlevel 1 exit /b 1
 )
 rem Bundle Haas when the model has been downloaded.
+rem Haas-ja-v1.5 is intentionally downloaded by the UI after installation.
+rem Do not copy the developer's 733MB cache into default releases.
 if exist haas_model\encoder.quantized.onnx (
     if not exist haas_model\encoder.data exit /b 1
     if not exist haas_model\decoder.onnx exit /b 1
