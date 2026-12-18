@@ -6,9 +6,9 @@
 
 推論は開発元 [Third Intelligence公式ONNX INT8](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) を使用し、WindowsではONNX Runtime CPUを使用します。音声ファイルとライブマイクの両方に対応し、通常のライブ認識では公式のネイティブストリーミング（標準のアルゴリズム遅延0.8秒）を利用します。Inworldノイズ除去ON時は従来のSilero VADとローリング認識に切り替わります。
 
-高度な設定の「言い直しを残す」のONで `verbatim`、OFFで `intended`（整文）に切り替わります。「専門用語」は `Haas=ハース` のように表記と読みを `=` でつないで登録できます。Focusモードでは、優先したい話者だけの0.5～60秒の音声を指定してください。登録した音声は一時処理後に削除され、192次元の話者特徴は5分間の使い捨てトークンとしてメモリ内にのみ保管します。ライブのFocusモードとInworldノイズ除去の同時使用には対応していません。
+高度な設定の「言い直しを残す」のONで `verbatim`、OFFで `intended`（整文）に切り替わります。「専門用語」は `Haas=ハース` のように表記と読みを `=` でつないで登録できます。Focusモードでは、優先したい話者だけの0.5～60秒の音声を指定してください。登録した音声は一時処理後に削除され、192次元の話者特徴は未使用時は5分で自動削除し、使用後は認識終了までメモリ内にのみ保管します。ライブのFocusモードとInworldノイズ除去の同時使用には対応していません。
 
-推論コードは [Haas-ASR](https://github.com/third-intelligence/Haas-ASR) の固定リビジョン `b4c7a4febb51c91ca8ec9d11e1851ae61022866c`、モデルは `c456bae7792f550169e40c6141ce311f112795c7` に固定。モデル取得時はサイズと公開LFS SHA-256を検証します。ライセンス文書は `licenses/Haas-ASR-APACHE-2.0.txt` を参照してください。
+推論コードは [Haas-ASR](https://github.com/third-intelligence/Haas-ASR) の固定リビジョン `b4c7a4febb51c91ca8ec9d11e1851ae61022866c`、モデルは `c456bae7792f550169e40c6141ce311f112795c7` に固定。モデル取得時は全13ファイルのサイズと固定SHA-256を検証します。ライセンス文書は `licenses/Haas-ASR-APACHE-2.0.txt` を参照してください。
 
 Windows 11 x64 向けのローカル音声文字起こしデスクトップアプリです。WSL・Python環境・外部APIキーなしで動作し、音声ファイル・マイク録音・ライブ文字起こしに対応しています。
 

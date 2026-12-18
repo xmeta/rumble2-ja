@@ -180,6 +180,7 @@ class HaasV15NativeLiveStream:
             logger.exception("Haas v1.5 native microphone transcription failed")
             self.emit({"type": "error", "message": str(exc)[:600]})
         finally:
+            self.speaker = None
             self.finished.set()
 
 

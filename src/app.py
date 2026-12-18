@@ -191,6 +191,27 @@ def select_live_engine(options: TranscriptionOptions, language: str):
     return recognizer
 
 
+def expire_focus_token(token: str, created: float) -> None:
+    with focus_lock:
+        entry = focus_tokens.get(token)
+        if entry is not None and entry[0] == created:
+            focus_tokens.pop(token, None)
+
+
+def store_focus_token(token: str, speaker: np.ndarray) -> None:
+    with focus_lock:
+        now = time.monotonic()
+        for old, (created, _) in list(focus_tokens.items()):
+            if now - created >= FOCUS_TTL_SECONDS:
+                focus_tokens.pop(old, None)
+        if len(focus_tokens) >= 8:
+            raise HTTPException(429, "話者登録の保留が多すぎます。後で再試行してください")
+        focus_tokens[token] = (now, speaker)
+        timer = threading.Timer(FOCUS_TTL_SECONDS, expire_focus_token, args=(token, now))
+        timer.daemon = True
+        timer.start()
+
+
 def consume_focus_token(token: str, model: str) -> np.ndarray | None:
     """One-shot, in-memory voiceprint lookup. No audio or embedding is persisted."""
     if type(token) is not str:
@@ -301,6 +322,7 @@ def run_job(job: Job) -> None:
             error += "\nGPUメモリが不足しています。他のGPUアプリを閉じるか、RUMBLE_DEVICE=cpu で起動してください。"
         job.state, job.message, job.error = "error", "失敗しました", error[:900]
     finally:
+        job.speaker = None
         shutil.rmtree(job.directory, ignore_errors=True)
 
 
@@ -416,14 +438,7 @@ async def enroll_haas_v15_focus(audio: UploadFile = File(...)):
                                         dtype="<i2").astype(np.float32) / 32768.0
             speaker = haas_v15_engine.enroll(samples)
         token = uuid.uuid4().hex
-        with focus_lock:
-            now = time.monotonic()
-            for old, (created, _) in list(focus_tokens.items()):
-                if now - created > FOCUS_TTL_SECONDS:
-                    focus_tokens.pop(old, None)
-            if len(focus_tokens) >= 8:
-                raise HTTPException(429, "話者登録の保留が多すぎます。後で再試行してください")
-            focus_tokens[token] = (now, speaker)
+        store_focus_token(token, speaker)
         return {"focus_token": token, "expires_in": FOCUS_TTL_SECONDS}
     finally:
         await audio.close()
@@ -533,7 +548,13 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
             if active >= MAX_QUEUE:
                 raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
             jobs[job.id] = job
-        worker.submit(run_job, job)
+        try:
+            worker.submit(run_job, job)
+        except Exception:
+            job.speaker = None
+            with jobs_lock:
+                jobs.pop(job.id, None)
+            raise
         return {"job_id": job.id}
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)

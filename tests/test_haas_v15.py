@@ -81,8 +81,8 @@ def test_model_download_pinned_and_fails_closed(monkeypatch, tmp_path):
 
 
 def test_model_checksum_failure(tmp_path):
-    (tmp_path / "decoder.bin").write_bytes(b"tampered")
-    with pytest.raises(RuntimeError, match="decoder.bin"):
+    (tmp_path / "config.json").write_bytes(b"tampered")
+    with pytest.raises(RuntimeError, match="decoder.bin|config.json"):
         verify_download_hashes(tmp_path)
 
 
@@ -163,3 +163,66 @@ def test_focus_upload_rejects_bad_types_and_malformed_tokens(monkeypatch):
     assert client.post("/api/transcribe", data={
         "model": "haas_v15", "focus_token": "not-a-token"}, files={
         "audio": ("clip.wav", b"invalid", "audio/wav")}).status_code == 400
+
+
+def test_verified_admission_and_staged_failure(monkeypatch, tmp_path):
+    import hashlib
+    import sys
+    import haas_v15_engine as h
+    payload = {n: b"valid" for n in h.HAAS_V15_FILES}
+    payload["config.json"] = b'{"format":1,"modes":["verbatim","intended"]}'
+    monkeypatch.setattr(h, "HAAS_V15_SIZES", {n: len(b) for n,b in payload.items()})
+    monkeypatch.setattr(h, "HAAS_V15_SHA256", {n: hashlib.sha256(b).hexdigest() for n,b in payload.items()})
+    corrupt = True
+    def download(repo, **kw):
+        root = __import__("pathlib").Path(kw["local_dir"]) / h.HAAS_V15_SUBDIR
+        root.mkdir()
+        for n,b in payload.items():
+            (root/n).write_bytes(b"wrong" if corrupt and n == "decoder.bin" else b)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=download))
+    root = tmp_path / h.HAAS_V15_SUBDIR
+    engine = h.HaasV15Engine(root, root)
+    with pytest.raises(RuntimeError):
+        h.download_haas_v15(tmp_path)
+    assert not root.exists() and not engine.available()
+    corrupt = False
+    assert h.download_haas_v15(tmp_path) == root
+    assert engine.available()
+    (root/"decoder.bin").write_bytes(b"wrong")
+    assert not engine.available()
+    with pytest.raises(RuntimeError):
+        engine.load()
+
+
+def test_focus_idle_expiration(monkeypatch):
+    monkeypatch.setattr(server, "FOCUS_TTL_SECONDS", 0.03)
+    token = "d" * 32
+    server.store_focus_token(token, np.ones(192, dtype=np.float32))
+    deadline = time.monotonic() + 2
+    while token in server.focus_tokens and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert token not in server.focus_tokens
+
+
+@pytest.mark.parametrize("outcome", ["done", "error", "cancelled"])
+def test_job_releases_speaker(monkeypatch, tmp_path, outcome):
+    import wave
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"audio")
+    job = server.Job(id="test", name="test.wav", language="ja", source=source,
+                     directory=tmp_path, options=TranscriptionOptions(model="haas_v15"),
+                     speaker=np.ones(192, dtype=np.float32))
+    def convert(src, dst, **kwargs):
+        if outcome == "error":
+            raise RuntimeError("test error")
+        with wave.open(str(dst), "wb") as f:
+            f.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            f.writeframes(b"\x00\x00" * 16000)
+        return 16000, 1.0
+    monkeypatch.setattr(server, "convert_to_wav", convert)
+    monkeypatch.setattr(server, "select_engine", lambda *a: SimpleNamespace(load=lambda: None, transcribe=lambda *a, **k: "ok"))
+    if outcome == "cancelled":
+        job.cancelled.set()
+    server.run_job(job)
+    assert job.state == outcome
+    assert job.speaker is None

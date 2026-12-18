@@ -5,6 +5,8 @@ import json
 import hashlib
 import os
 import threading
+import tempfile
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +40,10 @@ HAAS_V15_SIZES = {
     "vocab.json": 23661,
 }
 HAAS_V15_SHA256 = {
+    "config.json": "e3ccbbed7eb0e69088bfe80bf33a5daa1784875af8fda99095614c22bcd5c7b9",
+    "mel_window.f32": "6a66c2c694505b41b8987c4885a618e1a32612b43a4935a208a3c9c956b22d02",
+    "tokenizer.json": "84b89b105a1fad5df41331da14326f3edb80ecb9970a9bda5f1892b5c278a832",
+    "vocab.json": "156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0",
     # Pin to LFS objects published by third-intelligence; verify the complete
     # download independently of Hugging Face's local snapshot cache.
     "decoder.bin": "204b6001f3b2e7b7bd0e1092f74b2ce65eac72ba6fb7016ea93a9c59aa74a02a",
@@ -56,7 +62,7 @@ def user_haas_v15_dir() -> Path:
     return user_model_subdir("haas_v15")
 
 
-def complete(directory: Path) -> bool:
+def _layout_complete(directory: Path) -> bool:
     if not all((directory / name).is_file() and
                (directory / name).stat().st_size == HAAS_V15_SIZES[name]
                for name in HAAS_V15_FILES):
@@ -68,8 +74,21 @@ def complete(directory: Path) -> bool:
         return False
 
 
+def complete(directory: Path) -> bool:
+    try:
+        if not _layout_complete(directory):
+            return False
+        verify_download_hashes(directory)
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
 def verify_download_hashes(directory: Path) -> None:
-    for filename, expected in HAAS_V15_SHA256.items():
+    if set(HAAS_V15_SHA256) != set(HAAS_V15_FILES):
+        raise RuntimeError("Incomplete SHA-256 manifest")
+    for filename in HAAS_V15_FILES:
+        expected = HAAS_V15_SHA256[filename]
         digest = hashlib.sha256()
         with (directory / filename).open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -83,15 +102,22 @@ def download_haas_v15(target_dir: Path | None = None) -> Path:
 
     target = target_dir if target_dir is not None else user_haas_v15_dir()
     target.mkdir(parents=True, exist_ok=True)
-    snapshot_download(
-        HAAS_V15_REPO, revision=HAAS_V15_REVISION,
-        local_dir=str(target),
-        allow_patterns=[f"{HAAS_V15_SUBDIR}/{name}" for name in HAAS_V15_FILES],
-    )
     directory = target / HAAS_V15_SUBDIR
-    if not complete(directory):
-        raise RuntimeError("Haas-ja-v1.5のダウンロードが不完全です。再試行してください。")
-    verify_download_hashes(directory)
+    if complete(directory):
+        return directory
+    with tempfile.TemporaryDirectory(prefix=".haas-stage-", dir=target) as staging:
+        snapshot_download(
+            HAAS_V15_REPO, revision=HAAS_V15_REVISION,
+            local_dir=staging,
+            allow_patterns=[f"{HAAS_V15_SUBDIR}/{name}" for name in HAAS_V15_FILES],
+        )
+        candidate = Path(staging) / HAAS_V15_SUBDIR
+        if not _layout_complete(candidate):
+            raise RuntimeError("Haas-ja-v1.5のダウンロードが不完全です。再試行してください。")
+        verify_download_hashes(candidate)
+        if directory.exists():
+            shutil.rmtree(directory)
+        candidate.rename(directory)
     return directory
 
 

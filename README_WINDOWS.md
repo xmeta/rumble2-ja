@@ -4,7 +4,7 @@
 
 モデル選択で **Haas-ja-v1.5（日本語・公式ONNX INT8・CPU）** を選び、初回だけ約733MBのモデルをダウンロードしてください。モデルは `%LOCALAPPDATA%\RumbleJapanese\models\haas_v15\Haas-ja-v1.5-int8` に保存し、次回以降はネットワークを使わず推論します。RumbleとHaas v1.0のキャッシュは変更されません。
 
-音声ファイル・マイク入力・ネイティブストリーミングに対応します。逐語（verbatim）／整文（intended）の切替は「言い直しを残す」で行います。専門用語は `表記=読み`（例 `Haas=ハース`）形式で登録できます。話者を優先するFocusモードは0.5～60秒の対象者音声を指定してください。登録音声は一時保存後に削除され、話者特徴は短時間の使い捨てトークンとしてメモリ内で処理されます。Inworldノイズ除去を有効にしたライブでは従来のSilero VAD・ローリング認識を用い、Focusとの同時利用はできません。
+音声ファイル・マイク入力・ネイティブストリーミングに対応します。逐語（verbatim）／整文（intended）の切替は「言い直しを残す」で行います。専門用語は `表記=読み`（例 `Haas=ハース`）形式で登録できます。話者を優先するFocusモードは0.5～60秒の対象者音声を指定してください。登録音声は一時保存後に削除され、話者特徴は未使用時は5分で自動削除し、使用後は認識終了までメモリ内で処理されます。Inworldノイズ除去を有効にしたライブでは従来のSilero VAD・ローリング認識を用い、Focusとの同時利用はできません。
 
 Windows配布では `onnxruntime==1.24.3` を同梱し、EXEの `--verify-runtime` でONNX Runtimeのロードを検証します。開発元の [公式ONNXモデル](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) と [推論コード](https://github.com/third-intelligence/Haas-ASR) を固定リビジョンで取り込み、モデルのサイズ・SHA-256を確認します。推論コードのApache-2.0ライセンスは `licenses/Haas-ASR-APACHE-2.0.txt` を参照してください。
 
