@@ -298,3 +298,42 @@ def test_live_focus_release_on_exit(monkeypatch, command):
         time.sleep(0.01)
     assert not server.live_gate["active"]
     assert ref() is None
+
+
+def test_live_worker_start_failure_releases_gate_and_allows_retry(monkeypatch):
+    import threading
+    import weakref
+    from starlette.websockets import WebSocketDisconnect
+    token = "a" * 32
+    vector = np.ones(192, dtype=np.float32)
+    ref = weakref.ref(vector)
+    server.store_focus_token(token, vector)
+    del vector
+    original = threading.Thread.start
+    def fail_start(thread):
+        if thread.name == "haas-v15-live":
+            raise RuntimeError("forced thread start failure")
+        return original(thread)
+    request = {"type":"start", "language":"ja", "sample_rate":16000, "model":"haas_v15"}
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_start)
+        with TestClient(server.app).websocket_connect("/api/live") as ws:
+            ws.send_json(dict(request, focus_token=token))
+            assert ws.receive_json()["type"] == "error"
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
+        assert not server.live_gate["active"]
+        assert ref() is None
+    monkeypatch.setattr(server.haas_v15_engine, "load", lambda: None)
+    monkeypatch.setattr(server.haas_v15_engine, "model", SimpleNamespace())
+    with TestClient(server.app).websocket_connect("/api/live") as ws:
+        ws.send_json(request)
+        assert ws.receive_json()["type"] == "loading"
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type":"cancel"})
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    deadline = time.monotonic() + 2
+    while server.live_gate["active"] and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not server.live_gate["active"]

@@ -79,8 +79,15 @@ class HaasV15NativeLiveStream:
     def start(self) -> None:
         if self.worker is not None:
             raise LiveError("録音は既に開始されています")
-        self.worker = threading.Thread(target=self._run, name="haas-v15-live", daemon=True)
-        self.worker.start()
+        try:
+            self.worker = threading.Thread(target=self._run, name="haas-v15-live", daemon=True)
+            self.worker.start()
+        except Exception as exc:
+            self.worker = None
+            self.abort()
+            self.speaker = None
+            self.finished.set()
+            raise LiveError("認識ワーカーを起動できませんでした") from exc
 
     def append_bytes(self, payload: bytes) -> None:
         if self.stopping or self.cancelled.is_set():
@@ -226,8 +233,14 @@ class LiveStream:
     def start(self) -> None:
         if self.worker is not None:
             raise LiveError("すでに録音中です")
-        self.worker = threading.Thread(target=self._run, name="rumble-live", daemon=True)
-        self.worker.start()
+        try:
+            self.worker = threading.Thread(target=self._run, name="rumble-live", daemon=True)
+            self.worker.start()
+        except Exception as exc:
+            self.worker = None
+            self.abort()
+            self.finished.set()
+            raise LiveError("認識ワーカーを起動できませんでした") from exc
 
     def _enqueue(self, raw: np.ndarray, end_samples: int) -> None:
         # The speech detector, not RMS volume, decides whether ASR is needed.
