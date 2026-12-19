@@ -151,12 +151,34 @@ def main() -> None:
                    + "\n\n" + str(sys.exc_info()[1]) + "\n\n" + details[-750:])
         raise
 
+def initialize_velopack() -> None:
+    """Initialize installed Velopack lifecycle before starting the app server.
+
+    Portable builds also pass through the SDK's non-installed path. Errors must
+    use the same diagnostic handler as the normal GUI startup.
+    """
+    if getattr(sys, "frozen", False):
+        import velopack
+        velopack.App().set_auto_apply_on_startup(False).run()
+
+
+def run_application() -> None:
+    multiprocessing.freeze_support()
+    try:
+        initialize_velopack()
+    except Exception:
+        details = traceback.format_exc()
+        log_dir = Path(os.getenv("LOCALAPPDATA", str(HOME))) / "RumbleJapanese"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "last-error.log").write_text(details, encoding="utf-8")
+        show_error("アプリの起動処理に失敗しました。\n\nログ: " + str(log_dir / "last-error.log")
+                   + "\n\n" + details[-750:])
+        raise
+    main()
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
         multiprocessing.freeze_support()
         raise SystemExit(verify_runtime(Path(sys.argv[2])))
-    multiprocessing.freeze_support()
-    if getattr(sys, "frozen", False):
-        import velopack
-        velopack.App().set_auto_apply_on_startup(False).run()
-    main()
+    run_application()

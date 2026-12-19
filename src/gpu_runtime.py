@@ -60,9 +60,13 @@ def download_parts(directory: Path, parts: list[dict], base_url: str) -> None:
     for part in parts:
         target = directory / part["name"]
         try:
-            verify_parts(directory, parts[:parts.index(part)+1])
+            if target.is_symlink() or not target.is_file() or target.stat().st_size != part["size"]:
+                raise ValueError("Cached part missing or invalid")
+            with target.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != part["sha256"]:
+                    raise ValueError("Cached part digest mismatch")
             continue
-        except ValueError:
+        except (OSError, ValueError):
             pass
         digest = hashlib.sha256()
         size = 0
