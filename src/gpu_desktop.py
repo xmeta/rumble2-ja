@@ -5,11 +5,15 @@ import ctypes
 import json
 import os
 import re
+import secrets
+import stat
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from gpu_distribution import clear_gpu_downloads, install_gpu_runtime, load_bundled_manifest
 
@@ -47,13 +51,15 @@ def _windows_message(message, *, confirm=False):
     return ctypes.windll.user32.MessageBoxW(None, message, TITLE, 0x124 if confirm else 0x40)
 
 
-def _powershell(script, exe, certificate, report=None, timeout=20, process_token=None):
+def _powershell(script, exe, certificate, report=None, timeout=20, process_token=None, ready_nonce=None):
     # Never change execution policy or bypass the normal Windows shell.
     env = os.environ.copy()
-    for key in ("RUMBLE_APP_HOME", "RUMBLE_FFMPEG", "RUMBLE_BUILD_ROOT", "RUMBLE_GPU_REPORT", "RUMBLE_GPU_PROCESS"):
+    for key in ("RUMBLE_APP_HOME", "RUMBLE_FFMPEG", "RUMBLE_BUILD_ROOT", "RUMBLE_GPU_REPORT", "RUMBLE_GPU_PROCESS", "RUMBLE_GPU_READY_NONCE"):
         env.pop(key, None)
     env.update(RUMBLE_GPU_EXE=str(exe), RUMBLE_GPU_CERT=certificate,
                RUMBLE_DEVICE="cuda", PYINSTALLER_RESET_ENVIRONMENT="1")
+    if ready_nonce is not None:
+        env["RUMBLE_GPU_READY_NONCE"] = ready_nonce
     if process_token is not None:
         env["RUMBLE_GPU_PROCESS"] = process_token
     if report is not None:
@@ -102,6 +108,87 @@ def bundled_gpu_config(resource_root):
     if not re.fullmatch(r"[0-9a-fA-F]{40}", SIGNER_THUMBPRINT):
         raise ValueError("Invalid CUDA publisher certificate identity")
     return load_bundled_manifest(path, COMMIT, expected_sha256=MANIFEST_SHA256), SIGNER_THUMBPRINT
+
+
+
+def _ready_path(home, nonce):
+    if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{64}", nonce):
+        raise ValueError("Invalid GPU launch identity")
+    if not re.fullmatch(r"run-[0-9a-f]{16}", home.name):
+        raise ValueError("Not a private GPU run directory")
+    return home / f".gpu-ready-{nonce}.json"
+
+
+def _loaded_local_app(window, url):
+    expected = urlsplit(url)
+    actual = urlsplit(window.get_current_url() or "")
+    return (
+        expected.scheme == actual.scheme == "http"
+        and expected.hostname == actual.hostname == "127.0.0.1"
+        and expected.port is not None and expected.netloc == actual.netloc
+        and actual.path in ("", "/") and not actual.query and not actual.fragment
+        and window.evaluate_js(
+            "document.readyState === 'complete' && !!document.getElementById('asrModel')"
+        ) is True
+    )
+
+
+def attach_gpu_ready_signal(window, url, home, server_ready, nonce):
+    """Emit one launch-local receipt only after the GPU window loads localhost."""
+    if not nonce:
+        return
+    receipt = _ready_path(home, nonce)
+    once = threading.Lock()
+
+    def on_load():
+        with once:
+            if os.path.lexists(receipt):
+                return
+            try:
+                if not server_ready() or not _loaded_local_app(window, url):
+                    return
+                data = json.dumps({"nonce": nonce, "pid": os.getpid(), "ready": True})
+                with receipt.open("x", encoding="utf-8") as stream:
+                    stream.write(data)
+            except Exception:
+                # Readiness is an optional signal, never a new startup gate
+                # inside the GPU process. The CPU reports unconfirmed.
+                return
+
+    window.events.loaded += on_load
+
+
+def wait_for_gpu_window(exe, nonce, pid, cancelled, *, timeout=30):
+    receipt = _ready_path(exe.parent, nonce)
+    expected = {"nonce": nonce, "pid": pid, "ready": True}
+    limit = time.monotonic() + timeout
+    while not cancelled() and time.monotonic() < limit:
+        try:
+            info = receipt.lstat()
+            if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                return False
+            with receipt.open("rb") as stream:
+                raw = stream.read(513)
+        except FileNotFoundError:
+            time.sleep(0.10)
+            continue
+        except OSError:
+            return False
+        if len(raw) > 512:
+            return False
+        try:
+            value = json.loads(raw)
+        except (ValueError, UnicodeError):
+            # The child may have just created the small file, but not yet
+            # closed it. Never count malformed or empty output as ready.
+            time.sleep(0.10)
+            continue
+        if (not isinstance(value, dict) or type(value.get("pid")) is not int
+                or value.get("ready") is not True or value != expected):
+            return False
+        receipt.unlink(missing_ok=True)
+        return True
+    return False
 
 
 class GpuDesktop:
@@ -173,14 +260,19 @@ class GpuDesktop:
                 shutil.rmtree(exe.parent, ignore_errors=True)
             else:
                 self.launch_unknown = True
-                output = _powershell(_LAUNCH, exe, self.certificate)
+                nonce = secrets.token_hex(32)
+                output = _powershell(_LAUNCH, exe, self.certificate, ready_nonce=nonce)
                 receipt = re.search(r"(?m)^RUMBLE_GPU_PROCESS=([0-9]+:[0-9]+)\r?$", output)
                 if receipt is None:
                     raise RuntimeError("WindowsからCUDA版の起動結果を確認できませんでした。")
                 self.child = (exe, receipt[1])
-                self.launch_unknown = False
-                self.launched = True
-                self.status = "CUDA版のプロセスを起動しました。ウィンドウを確認してください。CPU版も利用できます。"
+                self.status = "CUDA版の画面が表示できるか確認しています。"
+                if wait_for_gpu_window(exe, nonce, int(receipt[1].split(":")[0]), self.cancelled.is_set):
+                    self.launch_unknown = False
+                    self.launched = True
+                    self.status = "別ウィンドウでCUDA版の画面を確認しました。CPU版も利用できます。"
+                else:
+                    self.status = "CUDA版の画面表示を確認できませんでした。CPU版を使い続けられます。"
         except InterruptedError:
             self.status = "CUDA版の準備を中止しました。CPU版はそのまま使えます。"
         except Exception as exc:

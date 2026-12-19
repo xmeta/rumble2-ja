@@ -134,6 +134,13 @@ def main() -> None:
                 min_size=(840, 600),
                 text_select=True,
             )
+            ready_nonce = os.environ.pop("RUMBLE_GPU_READY_NONCE", None)
+            if ready_nonce and getattr(sys, "frozen", False) and os.environ.get("RUMBLE_DEVICE") == "cuda":
+                try:
+                    from gpu_desktop import attach_gpu_ready_signal
+                    attach_gpu_ready_signal(window, url, HOME, lambda: server.started and task.is_alive(), ready_nonce)
+                except (AttributeError, OSError, ValueError):
+                    pass  # CPU launcher reports readiness as unconfirmed.
             menu_options = {}
             try:
                 from gpu_desktop import GpuDesktop, bundled_gpu_config

@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -156,7 +157,7 @@ def test_bundled_pin_rejects_modified_manifest(bundle, tmp_path, monkeypatch):
 
 def test_native_launch_keeps_cpu_and_avoids_duplicate_gpu_window(bundle, tmp_path, monkeypatch):
     manifest, cache, _, _ = bundle
-    staged = tmp_path / "staged"
+    staged = tmp_path / ("run-" + "a" * 16)
     staged.mkdir()
     exe = staged / gpu.EXE
     exe.write_bytes(EXE)
@@ -170,6 +171,10 @@ def test_native_launch_keeps_cpu_and_avoids_duplicate_gpu_window(bundle, tmp_pat
         assert binary == exe and cert == CERT
         if script == gpu_desktop._LAUNCH:
             operations.append("launch")
+            nonce = kwargs["ready_nonce"]
+            gpu_desktop._ready_path(exe.parent, nonce).write_text(
+                json.dumps({"nonce": nonce, "pid": 1234, "ready": True}), encoding="utf-8"
+            )
             return "RUMBLE_GPU_PROCESS=1234:4567\n"
         assert script == gpu_desktop._ACTIVE and kwargs["process_token"] == "1234:4567"
         return "RUMBLE_GPU_ACTIVE"
@@ -345,3 +350,77 @@ def test_cleanup_does_not_follow_or_remove_unexpected_directory(bundle):
     with pytest.raises(ValueError, match="Unexpected file type"):
         gpu.clear_gpu_downloads(manifest, cache)
     assert unaffected.is_file() and unexpected.is_dir() and installed.is_file()
+
+
+def test_gpu_ready_signal_requires_first_working_local_window(tmp_path):
+    from types import SimpleNamespace
+    class Event:
+        def __iadd__(self, callback):
+            self.callback = callback
+            return self
+
+    home = tmp_path / ("run-" + "a" * 16)
+    home.mkdir()
+    exe = home / gpu.EXE
+    nonce = "1" * 64
+    target = "http://127.0.0.1:12345"
+    state = {"server": False, "page": target + "/", "ready": True}
+    event = Event()
+    window = SimpleNamespace(events=SimpleNamespace(loaded=event),
+                             get_current_url=lambda: state["page"],
+                             evaluate_js=lambda _script: state["ready"])
+    gpu_desktop.attach_gpu_ready_signal(window, target, home, lambda: state["server"], nonce)
+    receipt = gpu_desktop._ready_path(home, nonce)
+    event.callback()
+    assert not receipt.exists()
+    state.update(server=True, page=target + "/error")
+    event.callback()
+    assert not receipt.exists()
+    state.update(page=target + "/", ready=False)
+    event.callback()
+    assert not receipt.exists()
+    state.update(ready=True)
+    event.callback()
+    original = receipt.read_bytes()
+    event.callback()
+    assert receipt.read_bytes() == original
+    assert gpu_desktop.wait_for_gpu_window(exe, nonce, os.getpid(), lambda: False)
+    assert not receipt.exists()
+
+
+def test_gpu_ready_rejects_other_pid_nonce_and_timeout(tmp_path):
+    home = tmp_path / ("run-" + "b" * 16)
+    home.mkdir()
+    exe = home / gpu.EXE
+    nonce = "2" * 64
+    receipt = gpu_desktop._ready_path(home, nonce)
+    receipt.write_text(json.dumps({"nonce": nonce, "pid": 11, "ready": True}), encoding="utf-8")
+    assert not gpu_desktop.wait_for_gpu_window(exe, nonce, 12, lambda: False)
+    assert not gpu_desktop.wait_for_gpu_window(exe, "3" * 64, 11, lambda: False, timeout=0)
+    assert not gpu_desktop.wait_for_gpu_window(exe, nonce, 11, lambda: True)
+    assert receipt.exists()
+
+
+def test_started_process_without_ready_blocks_duplicate_and_keeps_cpu(bundle, tmp_path, monkeypatch):
+    manifest, cache, _, _ = bundle
+    folder = tmp_path / ("run-" + "c" * 16)
+    folder.mkdir()
+    exe = folder / gpu.EXE
+    exe.write_bytes(EXE)
+    calls = []
+    notices = []
+
+    def native_launch(*_args, **_kwargs):
+        calls.append("launch")
+        return "RUMBLE_GPU_PROCESS=1234:4567\n"
+
+    monkeypatch.setattr(gpu_desktop, "_powershell", native_launch)
+    monkeypatch.setattr(gpu_desktop, "install_gpu_runtime", lambda *a, **k: exe)
+    monkeypatch.setattr(gpu_desktop, "wait_for_gpu_window", lambda *a, **k: False)
+    desktop = gpu_desktop.GpuDesktop((manifest, CERT), cache, lambda: False,
+                                     notify=lambda text, confirm=False: (notices.append(text), 6)[-1])
+    desktop.start()
+    assert "画面表示を確認できません" in notices[-1] and not desktop.launched
+    desktop.start()
+    assert calls == ["launch"] and desktop.launch_unknown
+    assert exe.read_bytes() == EXE
