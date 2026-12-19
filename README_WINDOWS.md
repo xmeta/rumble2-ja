@@ -345,4 +345,4 @@ v0.1.2 の配布EXEでは、Transformers 5.25.0 が依存する `kernels` の `p
 
 ### Velopack インストーラー（開発中）
 
-Issue #11 の実験用CIは Velopack 1.2.161 の Setup.exe と更新パッケージを生成し、2 GiB制限およびMOTW付きインストール後のCLR読み込みを検証します。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に ` .venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。
+Issue #11 の実験用CIは Velopack 1.2.161 の Setup.exe と更新パッケージを生成し、2 GiB制限（公開可否を別途報告）およびMOTW付きインストール後のCLR読み込みを検証します。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に ` .venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。

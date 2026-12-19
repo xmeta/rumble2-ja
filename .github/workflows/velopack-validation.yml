@@ -122,7 +122,7 @@ jobs:
       - name: Build experimental installer (no publication)
         shell: pwsh
         run: |
-          ./packaging/pack_velopack.ps1 -Version 0.1.6 -PackDir dist_release/RumbleJapanese -OutputDir velopack_assets
+          ./packaging/pack_velopack.ps1 -Version 0.1.6 -PackDir dist_release/RumbleJapanese -OutputDir velopack_assets -ValidationOnly
       - name: Install with Internet-zone metadata and verify runtime
         shell: pwsh
         run: |
@@ -142,3 +142,15 @@ jobs:
           $r = Get-Content $report -Raw | ConvertFrom-Json
           if (-not $r.ok -or -not $r.windows_gui_runtime) { throw 'Installed GUI runtime failed' }
           Get-Content $report
+      - name: Report GitHub release eligibility
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path velopack_assets)) { throw 'No packages produced' }
+          $oversized = @(Get-ChildItem velopack_assets -File | Where-Object Length -GE 2GB)
+          if ($oversized.Count) {
+            "## Release eligibility: BLOCKED (asset size)" >> $env:GITHUB_STEP_SUMMARY
+            $oversized | ForEach-Object { "- $($_.Name): $($_.Length) bytes" >> $env:GITHUB_STEP_SUMMARY }
+          } else {
+            "## Release asset size gate: PASS (not publication approval)" >> $env:GITHUB_STEP_SUMMARY
+          }
