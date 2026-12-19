@@ -56,6 +56,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install only PyInstaller and its dependencies
-        run: python -m pip install --only-binary=:all: PyInstaller==6.19.0
+        run: >-
+          python -m pip install --only-binary=:all: PyInstaller==6.19.0
       - name: Check pin binding with a synthetic frozen executable
         run: python tests/integration/gpu_pin_frozen_smoke.py
