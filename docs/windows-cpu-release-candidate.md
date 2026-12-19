@@ -15,6 +15,6 @@
 
 ## 3. 保護を有効にしたWindowsで検証する
 
-クリーンな対話型Windowsで、インターネットゾーン情報付きの署名済みSetupを通常の手順でインストールする。SmartScreen等の既定保護を有効に保つ。[実機検証スクリプト](../packaging/verify_velopack_installed.ps1) でSetupのハッシュ・承認済み署名者・ゾーン情報、台帳と依存ファイルを含むインストール結果を照合する。GUI起動とCPUでの基本動作も確認する。包装CIでの成功はこの工程を代替しない。
+クリーンな対話型Windowsで、SmartScreen等の既定保護を有効に保つ。**Setupを実行する前に**、インターネットゾーン情報付きの署名済みSetupを[実機検証スクリプト](../packaging/verify_velopack_installed.ps1) の `-PreflightOnly` で確認する。Setupのハッシュ・承認済み署名者・ゾーン情報と、固定した台帳が合格した場合に限り、通常の手順でインストールする。その後 `-PreflightOnly` を外して実行し、依存ファイルを含むインストール結果を台帳と照合する。GUI起動とCPUでの基本動作も確認する。包装CIでの成功はこの工程を代替しない。
 
-**公開の前提:** 同じ候補について上記の証跡が揃ってから公開経路を選ぶ。CUDA追加パックの署名、NVIDIA実機、追加取得の失敗時にCPUへ影響しないことは [#13](https://github.com/xmeta/rumble2-ja/issues/13) の別の検証項目であり、このCPU手順では合格にならない。
+**公開の前提:** 同じ候補について上記の証跡が揃ってから公開経路を選ぶ。任意CUDAパックの配布と取得失敗時にCPUを維持する確認（[#11](https://github.com/xmeta/rumble2-ja/issues/11)・[#15](https://github.com/xmeta/rumble2-ja/pull/15)）、NVIDIA実機の推論確認（[#13](https://github.com/xmeta/rumble2-ja/issues/13)）は別で、このCPU手順では合格にならない。
