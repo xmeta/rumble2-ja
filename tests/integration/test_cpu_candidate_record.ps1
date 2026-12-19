@@ -62,6 +62,7 @@ try {
         $argsMap.OutputDir = "$dir/alias-test-out"
         ExpectFailure $invoke 'linked ancestors'
         $argsMap.AppPath = "$dir/app"
+        Write-Output 'CPU candidate record symlink checks passed'
     }
     if ((Test-Path "$dir/app/inside") -or (Test-Path "$dir/real/sub/result") -or
         (Test-Path "$dir/alias-test-out") -or
