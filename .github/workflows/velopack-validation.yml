@@ -210,6 +210,33 @@ jobs:
           if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw 'Installed lifecycle failed' }
           $r = Get-Content $report -Raw | ConvertFrom-Json
           if (-not $r.ok -or -not $r.frozen) { throw 'Installed lifecycle invalid' }
+      - name: Collect bounded installer diagnostics
+        if: failure()
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force installer_diagnostics | Out-Null
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | ConvertTo-Json | Set-Content installer_diagnostics/disk.json
+          Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'RumbleJapanese|Velopack|Update|Setup' } | Select-Object Id,ProcessName,CPU,StartTime | ConvertTo-Json | Set-Content installer_diagnostics/processes.json
+          foreach ($name in @('portable-lifecycle.json','installed-runtime.json','installed-lifecycle.json')) {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path installer_diagnostics }
+          }
+          if (Test-Path frozen-runtime-check.json) { Copy-Item frozen-runtime-check.json installer_diagnostics }
+          # Record only metadata for candidate logs; do not publish raw logs with unknown contents.
+          $roots = @((Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese'), (Join-Path $env:LOCALAPPDATA 'Velopack'))
+          foreach ($root in $roots) {
+            if (Test-Path -LiteralPath $root) {
+              Get-ChildItem -LiteralPath $root -File -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object Name,Length,LastWriteTimeUtc | ConvertTo-Json -Compress | Add-Content installer_diagnostics/log-metadata.txt
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: installer-diagnostics-${{ matrix.runtime }}
+          path: installer_diagnostics/
+          retention-days: 7
+          if-no-files-found: warn
       - name: Report GitHub release eligibility
         if: always()
         shell: pwsh
