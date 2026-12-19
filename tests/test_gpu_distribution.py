@@ -19,6 +19,13 @@ EXE = b"synthetic Windows executable, never executed"
 DLL = b"synthetic DLL, never loaded"
 
 
+class Response(io.BytesIO):
+    def __init__(self, data, status=200, headers=None):
+        super().__init__(data)
+        self.status = status
+        self.headers = {} if headers is None else headers
+
+
 @pytest.fixture
 def bundle(tmp_path, monkeypatch):
     src = tmp_path / "frozen-gpu"
@@ -36,10 +43,11 @@ def bundle(tmp_path, monkeypatch):
     manifest = gpu.load_bundled_manifest(manifest_file, COMMIT)
     calls = []
 
-    def download(url):
+    def download(url, offset=0):
         assert url.startswith(f"{gpu.REPO}/v0.1.7/")
         calls.append(url)
-        return io.BytesIO((output / url.rsplit("/", 1)[1]).read_bytes())
+        assert offset == 0
+        return Response((output / url.rsplit("/", 1)[1]).read_bytes())
 
     monkeypatch.setattr(gpu, "_download", download)
     monkeypatch.setattr(gpu.shutil, "disk_usage", lambda _: type("Disk", (), {"free": 10**12})())
@@ -190,9 +198,80 @@ def test_second_installer_is_rejected_on_same_cache(bundle):
 
 def test_corrupt_download_does_not_publish_or_call_gpu(bundle, monkeypatch):
     manifest, cache, _, _ = bundle
-    monkeypatch.setattr(gpu, "_download", lambda _url: io.BytesIO(b"unexpected"))
+    monkeypatch.setattr(gpu, "_download", lambda _url, _offset: Response(b"x" * manifest.parts[0].size))
     with pytest.raises(ValueError, match="integrity"):
         gpu.install_gpu_runtime(manifest, cache, lambda _: pytest.fail("unexpected probe"))
     assert not list(cache.rglob("run-*"))
     assert not list(cache.rglob("download-*"))
     assert not list(cache.rglob("*.zip.*"))
+
+
+def _transfer_fixture(tmp_path):
+    final = tmp_path / "part.zip.001"
+    payload = b"test transport bytes only"
+    part = gpu.Part(final.name, len(payload), hashlib.sha256(payload).hexdigest())
+    return final, final.with_name(final.name + ".partial"), payload, part
+
+
+def test_interrupted_part_resumes_at_exact_offset(tmp_path, monkeypatch):
+    final, partial, payload, part = _transfer_fixture(tmp_path)
+    calls = []
+    def download(url, offset):
+        calls.append(offset)
+        if not offset:
+            return Response(payload[:8])
+        end = len(payload) - 1
+        return Response(payload[offset:], 206, {
+            "Content-Range": f"bytes {offset}-{end}/{len(payload)}",
+            "Content-Length": str(len(payload) - offset),
+        })
+
+    monkeypatch.setattr(gpu, "_download", download)
+    with pytest.raises(OSError, match="Incomplete"):
+        gpu._save_part(final, part, gpu.REPO, lambda: None)
+    assert partial.read_bytes() == payload[:8] and not final.exists()
+    gpu._save_part(final, part, gpu.REPO, lambda: None)
+    assert calls == [0, 8] and final.read_bytes() == payload and not partial.exists()
+
+
+def test_range_ignored_uses_one_full_response_without_appending(tmp_path, monkeypatch):
+    final, partial, payload, part = _transfer_fixture(tmp_path)
+    partial.write_bytes(b"old bytes")
+    def download(url, offset):
+        assert offset == len(b"old bytes")
+        return Response(payload, headers={"Content-Length": str(len(payload))})
+    monkeypatch.setattr(gpu, "_download", download)
+    gpu._save_part(final, part, gpu.REPO, lambda: None)
+    assert final.read_bytes() == payload and not partial.exists()
+
+
+def test_inconsistent_range_never_publishes(tmp_path, monkeypatch):
+    final, partial, payload, part = _transfer_fixture(tmp_path)
+    partial.write_bytes(payload[:8])
+    monkeypatch.setattr(gpu, "_download", lambda _u, _o: Response(payload[8:], 206, {
+        "Content-Range": f"bytes 9-{len(payload) - 1}/{len(payload)}",
+    }))
+    with pytest.raises(ValueError, match="response range"):
+        gpu._save_part(final, part, gpu.REPO, lambda: None)
+    assert not final.exists() and not partial.exists()
+
+
+def test_complete_partial_requires_full_digest(tmp_path, monkeypatch):
+    final, partial, payload, part = _transfer_fixture(tmp_path)
+    partial.write_bytes(payload)
+    monkeypatch.setattr(gpu, "_download", lambda *_: pytest.fail("must verify local bytes"))
+    gpu._save_part(final, part, gpu.REPO, lambda: None)
+    assert final.read_bytes() == payload and not partial.exists()
+
+
+def test_cancel_preserves_prefix_and_trusted_final(tmp_path, monkeypatch):
+    final, partial, payload, part = _transfer_fixture(tmp_path)
+    partial.write_bytes(payload[:8])
+    final.write_bytes(b"existing output is not replaced by cancelled transfer")
+    monkeypatch.setattr(gpu, "_download", lambda _u, _o: Response(payload))
+    def cancel():
+        raise InterruptedError("user cancelled")
+    with pytest.raises(InterruptedError):
+        gpu._save_part(final, part, gpu.REPO, cancel)
+    assert partial.read_bytes() == payload[:8]
+    assert final.read_bytes() == b"existing output is not replaced by cancelled transfer"

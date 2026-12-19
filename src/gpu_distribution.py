@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from gpu_runtime import MAX_PART_BYTES, RUNTIME_ID
 
@@ -149,8 +150,11 @@ class _ReleaseRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download(url):
-    return build_opener(_ReleaseRedirect()).open(url, timeout=30)
+def _download(url, offset=0):
+    headers = {"Accept-Encoding": "identity"}
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
+    return build_opener(_ReleaseRedirect()).open(Request(url, headers=headers), timeout=30)
 
 
 def _copy_part(source, part, cancel, dest=None, deadline=None):
@@ -186,17 +190,83 @@ def _cached(path, part, cancel):
         return False
 
 
+def _response_offset(response, offset, size):
+    """Check the byte interval before opening the local partial for writing."""
+    encoding = response.headers.get("Content-Encoding", "identity")
+    content_range = response.headers.get("Content-Range")
+    if encoding.strip().lower() != "identity":
+        raise ValueError("Unexpected GPU transfer encoding")
+    if response.status == 200 and content_range is None:
+        # Some release hosts ignore Range. This is a full replacement,
+        # never an append to the previously saved prefix.
+        offset = 0
+    elif response.status == 206 and offset and content_range == f"bytes {offset}-{size - 1}/{size}":
+        pass
+    else:
+        raise ValueError("Unexpected GPU response range")
+    length = response.headers.get("Content-Length")
+    if length is not None and length != str(size - offset):
+        raise ValueError("GPU response length differs from expected range")
+    return offset
+
+
 def _save_part(path, part, url, cancel):
-    temp = None
+    # Called only under the app-private install lock. Partial data may be
+    # retained on interruption but is never used as a completed part.
+    partial = path.with_name(path.name + ".partial")
+    offset = 0
+    if os.path.lexists(partial):
+        if not _plain(partial):
+            raise ValueError("Invalid GPU partial file")
+        offset = partial.stat().st_size
+        if offset == part.size and _cached(partial, part, cancel):
+            partial.replace(path)
+            return
+        if offset >= part.size:
+            partial.unlink()
+            offset = 0
+
+    deadline = time.monotonic() + 1800
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix="download-", delete=False) as dest:
-            temp = Path(dest.name)
-            with _download(url) as src:
-                _copy_part(src, part, cancel, dest, time.monotonic() + 1800)
-        temp.replace(path)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+        with _download(url, offset) as response:
+            start = _response_offset(response, offset, part.size)
+            # Honor cancellation before truncating an existing prefix.
+            cancel()
+            mode = "ab" if start else ("wb" if os.path.lexists(partial) else "xb")
+            if mode != "xb" and not _plain(partial):
+                raise ValueError("Invalid GPU partial file")
+            with partial.open(mode) as dest:
+                if dest.tell() != start:
+                    raise ValueError("GPU partial changed before transfer")
+                size = start
+                while True:
+                    cancel()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("GPU download deadline exceeded")
+                    chunk = response.read(min(BUFFER, part.size - size + 1))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > part.size:
+                        raise ValueError("GPU response exceeds expected size")
+                    dest.write(chunk)
+                if size != part.size:
+                    raise OSError("Incomplete GPU part; the next attempt can resume")
+        cancel()
+        with partial.open("rb") as stream:
+            _copy_part(stream, part, cancel, deadline=deadline)
+        partial.replace(path)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 416 and offset and _plain(partial):
+            partial.unlink()
+        raise
+    except ValueError:
+        # Never retry using a prefix associated with an invalid response or
+        # a failed complete checksum. Keep a trusted existing final part.
+        if _plain(partial):
+            partial.unlink()
+        raise
 
 
 def _member_path(info):
