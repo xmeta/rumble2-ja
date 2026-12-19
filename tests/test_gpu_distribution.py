@@ -1,0 +1,176 @@
+"""Offline integration of the packager, optional installer and desktop controller."""
+import hashlib
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+import gpu_desktop
+import gpu_distribution as gpu
+
+COMMIT = "a" * 40
+CERT = "F" * 40
+EXE = b"synthetic Windows executable, never executed"
+DLL = b"synthetic DLL, never loaded"
+
+
+@pytest.fixture
+def bundle(tmp_path, monkeypatch):
+    src = tmp_path / "frozen-gpu"
+    src.mkdir()
+    (src / gpu.EXE).write_bytes(EXE)
+    dll = src / gpu.DLL
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(DLL)
+    spec = importlib.util.spec_from_file_location("test_cuda_packager", ROOT / "packaging" / "pack_gpu_distribution.py")
+    packer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packer)
+    output = tmp_path / "release"
+    packer.pack(src, output, COMMIT, "v0.1.7", part_size=64)
+    manifest_file = output / "gpu-runtime.json"
+    manifest = gpu.load_bundled_manifest(manifest_file, COMMIT)
+    calls = []
+
+    def download(url):
+        assert url.startswith(f"{gpu.REPO}/v0.1.7/")
+        calls.append(url)
+        return io.BytesIO((output / url.rsplit("/", 1)[1]).read_bytes())
+
+    monkeypatch.setattr(gpu, "_download", download)
+    monkeypatch.setattr(gpu.shutil, "disk_usage", lambda _: type("Disk", (), {"free": 10**12})())
+    return manifest, tmp_path / "cache", calls, manifest_file
+
+
+def test_installs_new_tree_each_time_but_reuses_verified_parts(bundle):
+    manifest, cache, calls, _ = bundle
+    checked = []
+
+    def probe(path):
+        assert path.read_bytes() == EXE
+        assert (path.parent / gpu.DLL).read_bytes() == DLL
+        checked.append(path)
+        return True
+
+    one = gpu.install_gpu_runtime(manifest, cache, probe)
+    first_calls = list(calls)
+    two = gpu.install_gpu_runtime(manifest, cache, probe)
+    assert one != two
+    assert len(first_calls) == len(manifest.parts) and calls == first_calls
+    assert len(checked) == 2 and all(p not in (one, two) for p in checked)
+
+
+def test_failed_probe_never_publishes(bundle):
+    manifest, cache, calls, _ = bundle
+    with pytest.raises(RuntimeError, match="GPU probe failed"):
+        gpu.install_gpu_runtime(manifest, cache, lambda _: False)
+    assert not list(cache.rglob("run-*"))
+    assert not list(cache.rglob("stage-*"))
+    assert len(calls) == len(manifest.parts)
+    assert gpu.install_gpu_runtime(manifest, cache, lambda _: True).is_file()
+    assert len(calls) == len(manifest.parts)
+
+
+def test_manifest_from_another_commit_does_not_fetch(bundle):
+    _, _, calls, resource = bundle
+    with pytest.raises(ValueError, match="CPU build"):
+        gpu.load_bundled_manifest(resource, "b" * 40)
+    assert not calls
+
+
+def test_expanded_budget_mismatch_does_not_probe(bundle):
+    _, cache, _, resource = bundle
+    spec = json.loads(resource.read_text(encoding="utf-8"))
+    spec["unpacked_bytes"] -= 1
+    resource.write_text(json.dumps(spec), encoding="utf-8")
+    bad = gpu.load_bundled_manifest(resource, COMMIT)
+    with pytest.raises(ValueError, match="declared limits"):
+        gpu.install_gpu_runtime(bad, cache, lambda _: pytest.fail("unexpected probe"))
+    assert not list(cache.rglob("run-*"))
+
+
+def test_low_disk_and_cancellation_do_not_fetch(bundle, monkeypatch):
+    manifest, cache, calls, _ = bundle
+    monkeypatch.setattr(gpu.shutil, "disk_usage", lambda _: type("Disk", (), {"free": 0})())
+    with pytest.raises(OSError, match="free disk"):
+        gpu.install_gpu_runtime(manifest, cache, lambda _: pytest.fail("unexpected probe"))
+    with pytest.raises(InterruptedError):
+        gpu.install_gpu_runtime(manifest, cache, lambda _: pytest.fail("unexpected probe"), cancelled=lambda: True)
+    assert not calls
+
+
+def test_native_opt_in_and_cpu_fallback(bundle, monkeypatch):
+    manifest, cache, _, _ = bundle
+    seen = []
+    def notify(message, *, confirm=False):
+        seen.append(message)
+        return 7
+    monkeypatch.setattr(gpu_desktop, "install_gpu_runtime", lambda *a, **kw: pytest.fail("no consent"))
+    desktop = gpu_desktop.GpuDesktop((manifest, CERT), cache, lambda: False, notify=notify)
+    desktop.start()
+    assert not cache.exists() and not desktop.launched
+
+    def failed(*args, **kwargs):
+        raise ValueError("integrity failure")
+    monkeypatch.setattr(gpu_desktop, "install_gpu_runtime", failed)
+    monkeypatch.setattr(gpu_desktop, "_powershell", lambda *a, **kw: pytest.fail("must not launch"))
+    desktop.notify = lambda text, confirm=False: (seen.append(text), 6)[-1]
+    desktop.start()
+    assert "CPU版で続けられます" in seen[-1] and not desktop.launched
+
+
+def test_no_runtime_manifest_by_default(tmp_path):
+    assert gpu_desktop.bundled_gpu_config(tmp_path) is None
+
+
+def test_bundled_pin_rejects_modified_manifest(bundle, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _, _, _, source = bundle
+    resource = tmp_path / "resources" / "gpu_distribution"
+    resource.mkdir(parents=True)
+    manifest = resource / "gpu-runtime.json"
+    data = source.read_bytes()
+    manifest.write_bytes(data)
+    monkeypatch.setitem(sys.modules, "_rumble_gpu_release_pin", SimpleNamespace(
+        COMMIT=COMMIT, MANIFEST_SHA256=hashlib.sha256(data).hexdigest(),
+        SIGNER_THUMBPRINT=CERT,
+    ))
+    assert gpu_desktop.bundled_gpu_config(resource.parent)[1] == CERT
+    manifest.write_bytes(data + b"\n")
+    with pytest.raises(ValueError, match="release build pin"):
+        gpu_desktop.bundled_gpu_config(resource.parent)
+
+
+def test_native_launch_keeps_cpu_and_avoids_duplicate_gpu_window(bundle, tmp_path, monkeypatch):
+    manifest, cache, _, _ = bundle
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    exe = staged / gpu.EXE
+    exe.write_bytes(EXE)
+    operations = []
+
+    def local_install(*args, **kwargs):
+        operations.append("install")
+        return exe
+
+    def windows_shell(script, binary, cert, **kwargs):
+        assert binary == exe and cert == CERT
+        if script == gpu_desktop._LAUNCH:
+            operations.append("launch")
+            return "RUMBLE_GPU_PROCESS=1234:4567\n"
+        assert script == gpu_desktop._ACTIVE and kwargs["process_token"] == "1234:4567"
+        return "RUMBLE_GPU_ACTIVE"
+
+    monkeypatch.setattr(gpu_desktop, "install_gpu_runtime", local_install)
+    monkeypatch.setattr(gpu_desktop, "_powershell", windows_shell)
+    desktop = gpu_desktop.GpuDesktop((manifest, CERT), cache, lambda: False,
+                                     notify=lambda _message, confirm=False: 6 if confirm else 0)
+    desktop.start()
+    desktop.start()
+    assert operations == ["install", "launch"]
+    assert desktop.launched and exe.read_bytes() == EXE and not cache.exists()

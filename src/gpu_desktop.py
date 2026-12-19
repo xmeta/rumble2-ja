@@ -1,0 +1,226 @@
+"""Native, opt-in launcher for a packaged, separate Windows GPU build."""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from gpu_distribution import install_gpu_runtime, load_bundled_manifest
+
+TITLE = "Rumble Japanese — GPU版"
+_VERIFY = """
+$ErrorActionPreference='Stop'
+$s=Get-AuthenticodeSignature -LiteralPath $env:RUMBLE_GPU_EXE
+if($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $env:RUMBLE_GPU_CERT) { throw 'Untrusted GPU executable signature' }
+Set-Content -LiteralPath $env:RUMBLE_GPU_EXE -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+"""
+_PROBE = """
+$ErrorActionPreference='Stop'
+$p=Start-Process -FilePath $env:RUMBLE_GPU_EXE -WorkingDirectory (Split-Path -Parent $env:RUMBLE_GPU_EXE) -ArgumentList @('--verify-gpu-runtime',('"' + $env:RUMBLE_GPU_REPORT + '"')) -PassThru
+if(-not $p -or -not $p.WaitForExit(45000)) {
+    if($p){try{$p.Kill(); if(-not $p.WaitForExit(3000)){throw 'GPU probe did not exit'}}catch{Write-Warning 'GPU probe cleanup unconfirmed'}}
+    throw 'GPU probe timed out'
+}
+if($p.ExitCode -ne 0){ throw 'GPU probe failed' }
+"""
+_LAUNCH = """
+$ErrorActionPreference='Stop'
+$p=Start-Process -FilePath $env:RUMBLE_GPU_EXE -WorkingDirectory (Split-Path -Parent $env:RUMBLE_GPU_EXE) -PassThru
+if(-not $p -or $p.HasExited) { throw 'GPU application did not start' }
+Write-Output "RUMBLE_GPU_PROCESS=$($p.Id):$($p.StartTime.ToFileTimeUtc())"
+"""
+
+_ACTIVE = """
+$ErrorActionPreference='Stop'
+$parts=$env:RUMBLE_GPU_PROCESS.Split(':')
+$p=Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
+if($p -and $p.StartTime.ToFileTimeUtc() -eq [long]$parts[1]) { Write-Output 'RUMBLE_GPU_ACTIVE' }
+"""
+
+def _windows_message(message, *, confirm=False):
+    return ctypes.windll.user32.MessageBoxW(None, message, TITLE, 0x124 if confirm else 0x40)
+
+
+def _powershell(script, exe, certificate, report=None, timeout=20, process_token=None):
+    # Never change execution policy or bypass the normal Windows shell.
+    env = os.environ.copy()
+    for key in ("RUMBLE_APP_HOME", "RUMBLE_FFMPEG", "RUMBLE_BUILD_ROOT", "RUMBLE_GPU_REPORT", "RUMBLE_GPU_PROCESS"):
+        env.pop(key, None)
+    env.update(RUMBLE_GPU_EXE=str(exe), RUMBLE_GPU_CERT=certificate,
+               RUMBLE_DEVICE="cuda", PYINSTALLER_RESET_ENVIRONMENT="1")
+    if process_token is not None:
+        env["RUMBLE_GPU_PROCESS"] = process_token
+    if report is not None:
+        env["RUMBLE_GPU_REPORT"] = str(report)
+        env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    source_home = Path(sys.executable).resolve().parent
+    env["PATH"] = os.pathsep.join(
+        entry for entry in env.get("PATH", "").split(os.pathsep)
+        if entry and not Path(entry.strip('"')).resolve().is_relative_to(source_home)
+    )
+    exe_path = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [str(exe_path), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        cwd=exe.parent, env=env, text=True, errors="replace", capture_output=True,
+        timeout=timeout, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode:
+        raise RuntimeError("署名検証またはWindowsの起動確認に失敗しました。")
+    return result.stdout
+
+
+def probe_gpu(exe, certificate):
+    report = exe.parent / "gpu-probe.json"
+    try:
+        _powershell(_VERIFY, exe, certificate)
+        _powershell(_PROBE, exe, certificate, report, timeout=60)
+        if report.stat().st_size > 4096:
+            return False
+        result = json.loads(report.read_text(encoding="utf-8"))
+        return result.get("ok") is True and result.get("cuda") is True and result.get("frozen") is True
+    finally:
+        report.unlink(missing_ok=True)
+
+
+def bundled_gpu_config(resource_root):
+    config_dir = resource_root / "gpu_distribution"
+    path = config_dir / "gpu-runtime.json"
+    try:
+        # Only an optional module frozen in the CPU executable can provide
+        # trust inputs. Mutable one-dir data contains the manifest, not pins.
+        from _rumble_gpu_release_pin import COMMIT, MANIFEST_SHA256, SIGNER_THUMBPRINT
+    except ModuleNotFoundError as exc:
+        if exc.name != "_rumble_gpu_release_pin":
+            raise
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", SIGNER_THUMBPRINT):
+        raise ValueError("Invalid CUDA publisher certificate identity")
+    return load_bundled_manifest(path, COMMIT, expected_sha256=MANIFEST_SHA256), SIGNER_THUMBPRINT
+
+
+class GpuDesktop:
+    def __init__(self, config, cache_root, busy, *, notify=_windows_message):
+        self.manifest, self.certificate = config
+        self.cache_root = cache_root
+        self.busy = busy
+        self.notify = notify
+        self.running = threading.Lock()
+        self.cancelled = threading.Event()
+        self.launched = False
+        self.child = None
+        self.launch_unknown = False
+        self.status = "まだ取得していません。CPU版はそのまま使えます。"
+
+    def request_start(self):
+        threading.Thread(target=self.start, name="rumble-gpu", daemon=True).start()
+
+    def start(self):
+        if not self.running.acquire(blocking=False):
+            self.notify("CUDA版を準備中です。メニューの「準備状況」で確認できます。")
+            return
+        try:
+            self.cancelled.clear()
+            if self.launch_unknown:
+                self.notify("前回の起動結果が不明です。CUDA版が開いていないか確認してください。")
+                return
+            if self.child is not None:
+                exe, token = self.child
+                try:
+                    if "RUMBLE_GPU_ACTIVE" in _powershell(
+                        _ACTIVE, exe, self.certificate, timeout=10, process_token=token
+                    ):
+                        self.notify("CUDA版はすでに実行中です。")
+                        return
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    self.notify("CUDA版の終了を確認できません。CPU版はそのまま使えます。")
+                    return
+                self.child = None
+                self.launched = False
+            if self.busy():
+                self.notify("録音・文字起こしが終わってからCUDA版を起動してください。")
+                return
+            size = self.manifest.download_bytes / (1024**3)
+            peak = (self.manifest.download_bytes * 2 + self.manifest.unpacked_bytes + 256 * 1024**2) / (1024**3)
+            if self.notify(f"CUDA版を取得して別ウィンドウで起動します。\n最大通信量: {size:.2f} GiB\n"
+                           f"必要空き容量の目安: {peak:.2f} GiB\n\nCPU版は変更しません。続けますか？", confirm=True) != 6:
+                return
+            if not self.cancelled.is_set():
+                self._prepare()
+        finally:
+            self.running.release()
+
+    def _prepare(self):
+        try:
+            self.cache_root.parent.mkdir(parents=True, exist_ok=True)
+            parent = self.cache_root.parent
+            check = parent.lstat()
+            if parent.is_symlink() or getattr(check, "st_file_attributes", 0) & 0x400:
+                raise ValueError("CUDAキャッシュの親フォルダが通常のフォルダではありません。")
+            application = Path(sys.executable).resolve().parent
+            if self.cache_root.resolve().is_relative_to(application):
+                raise ValueError("CUDAキャッシュはCPU版の外に指定してください。")
+            exe = install_gpu_runtime(self.manifest, self.cache_root, lambda p: probe_gpu(p, self.certificate),
+                                      progress=self._progress, cancelled=self.cancelled.is_set)
+            if self.cancelled.is_set() or self.busy():
+                self.status = "起動せず停止しました。CPU版はそのまま使えます。"
+                shutil.rmtree(exe.parent, ignore_errors=True)
+            else:
+                self.launch_unknown = True
+                output = _powershell(_LAUNCH, exe, self.certificate)
+                receipt = re.search(r"(?m)^RUMBLE_GPU_PROCESS=([0-9]+:[0-9]+)\r?$", output)
+                if receipt is None:
+                    raise RuntimeError("WindowsからCUDA版の起動結果を確認できませんでした。")
+                self.child = (exe, receipt[1])
+                self.launch_unknown = False
+                self.launched = True
+                self.status = "CUDA版のプロセスを起動しました。ウィンドウを確認してください。CPU版も利用できます。"
+        except InterruptedError:
+            self.status = "CUDA版の準備を中止しました。CPU版はそのまま使えます。"
+        except Exception as exc:
+            self.status = f"CUDA版を起動できませんでした。CPU版で続けられます。\n{exc}"
+        self.notify(self.status)
+
+    def _progress(self, phase):
+        if phase.startswith("download "):
+            self.status = "分割ファイルを取得中 " + phase.removeprefix("download ")
+            return
+        self.status = {
+            "checking": "取得済みファイルを確認中", "assembling": "検証したファイルを結合中",
+            "extracting": "CPUとは別の場所に展開中", "probe": "署名とCUDA動作を確認中",
+        }[phase]
+
+    def show_status(self):
+        self.notify(self.status)
+
+    def cancel(self):
+        if self.running.locked():
+            self.cancelled.set()
+
+
+def verify_gpu_runtime(report_path, *, gui_check=None):
+    """Verify the frozen CUDA executable without loading or downloading a model."""
+    result = {"ok": False, "cuda": False, "frozen": bool(getattr(sys, "frozen", False))}
+    try:
+        if not result["frozen"]:
+            raise RuntimeError("This check requires a frozen GPU build")
+        import torch
+
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA not available")
+        value = (torch.ones(8, device="cuda") * 2).sum()
+        torch.cuda.synchronize()
+        if value.item() != 16:
+            raise RuntimeError("CUDA smoke result mismatch")
+        if gui_check is not None:
+            gui_check()
+        result.update(ok=True, cuda=True)
+    except Exception as exc:
+        result["error"] = str(exc)
+    report_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return 0 if result["ok"] else 1

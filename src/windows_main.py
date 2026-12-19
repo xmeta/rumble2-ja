@@ -134,7 +134,33 @@ def main() -> None:
                 min_size=(840, 600),
                 text_select=True,
             )
-            webview.start(gui="edgechromium", debug=False, private_mode=True)
+            menu_options = {}
+            try:
+                from gpu_desktop import GpuDesktop, bundled_gpu_config
+                gpu_config = bundled_gpu_config(Path(sys._MEIPASS)) if getattr(sys, "frozen", False) else None
+                if gpu_config is not None and os.getenv("LOCALAPPDATA"):
+                    from app import jobs, jobs_lock, live_gate
+                    from webview.menu import Menu, MenuAction
+
+                    def gpu_busy():
+                        with jobs_lock:
+                            return live_gate["active"] or any(
+                                job.state in {"queued", "running"} for job in jobs.values()
+                            )
+
+                    root = Path(os.environ["LOCALAPPDATA"]) / "RumbleJapanese" / "gpu"
+                    controller = GpuDesktop(gpu_config, root, gpu_busy)
+                    menu = [Menu("GPU", [
+                        MenuAction("CUDA版を取得して起動…", controller.request_start),
+                        MenuAction("準備状況", controller.show_status),
+                        MenuAction("準備を中止", controller.cancel),
+                    ])]
+                    window.events.closing += controller.cancel
+                    menu_options["menu"] = menu
+            except Exception as exc:
+                # Optional CUDA metadata/menu must never prevent CPU startup.
+                print(f"Optional CUDA menu unavailable: {type(exc).__name__}", file=sys.stderr)
+            webview.start(gui="edgechromium", debug=False, private_mode=True, **menu_options)
         finally:
             server.should_exit = True
             task.join(timeout=5)
@@ -182,6 +208,10 @@ def run_application(*, smoke_report: Path | None = None) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-gpu-runtime":
+        multiprocessing.freeze_support()
+        from gpu_desktop import verify_gpu_runtime
+        raise SystemExit(verify_gpu_runtime(Path(sys.argv[2]), gui_check=verify_gui_runtime))
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
         multiprocessing.freeze_support()
         raise SystemExit(verify_runtime(Path(sys.argv[2])))
