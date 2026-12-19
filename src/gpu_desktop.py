@@ -11,7 +11,7 @@ import sys
 import threading
 from pathlib import Path
 
-from gpu_distribution import install_gpu_runtime, load_bundled_manifest
+from gpu_distribution import clear_gpu_downloads, install_gpu_runtime, load_bundled_manifest
 
 TITLE = "Rumble Japanese — GPU版"
 _VERIFY = """
@@ -166,7 +166,8 @@ class GpuDesktop:
             if self.cache_root.resolve().is_relative_to(application):
                 raise ValueError("CUDAキャッシュはCPU版の外に指定してください。")
             exe = install_gpu_runtime(self.manifest, self.cache_root, lambda p: probe_gpu(p, self.certificate),
-                                      progress=self._progress, cancelled=self.cancelled.is_set)
+                                      progress=self._progress, cancelled=self.cancelled.is_set,
+                                      transfer_progress=self._transfer_progress)
             if self.cancelled.is_set() or self.busy():
                 self.status = "起動せず停止しました。CPU版はそのまま使えます。"
                 shutil.rmtree(exe.parent, ignore_errors=True)
@@ -194,6 +195,31 @@ class GpuDesktop:
             "checking": "取得済みファイルを確認中", "assembling": "検証したファイルを結合中",
             "extracting": "CPUとは別の場所に展開中", "probe": "署名とCUDA動作を確認中",
         }[phase]
+
+    def _transfer_progress(self, verified, unverified, total):
+        mib = 1024**2
+        self.status = (f"CUDAパックの取得中: {verified / mib:.1f} / {total / mib:.1f} MiB 検証済み"
+                       f"\n現在のパート: {unverified / mib:.1f} MiB 受信済み・未検証")
+
+    def request_clear_downloads(self):
+        threading.Thread(target=self.clear_downloads, name="rumble-gpu-cleanup", daemon=True).start()
+
+    def clear_downloads(self):
+        if not self.running.acquire(blocking=False):
+            self.notify("CUDA版の準備が終わってからキャッシュを削除してください。")
+            return
+        try:
+            if self.notify("この版のCUDAダウンロード済み・途中の分割ファイルだけを削除します。\n"
+                           "次回は取り直します。実行中のCUDA版、CPU版、モデル・設定は消しません。\n"
+                           "削除しますか？", confirm=True) != 6:
+                return
+            try:
+                count = clear_gpu_downloads(self.manifest, self.cache_root)
+                self.notify(f"この版のCUDAダウンロードキャッシュ: {count}件削除しました。")
+            except (OSError, ValueError, RuntimeError):
+                self.notify("CUDAダウンロードキャッシュの削除を完了できませんでした。")
+        finally:
+            self.running.release()
 
     def show_status(self):
         self.notify(self.status)

@@ -210,7 +210,7 @@ def _response_offset(response, offset, size):
     return offset
 
 
-def _save_part(path, part, url, cancel):
+def _save_part(path, part, url, cancel, *, received=None):
     # Called only under the app-private install lock. Partial data may be
     # retained on interruption but is never used as a completed part.
     partial = path.with_name(path.name + ".partial")
@@ -239,6 +239,8 @@ def _save_part(path, part, url, cancel):
                 if dest.tell() != start:
                     raise ValueError("GPU partial changed before transfer")
                 size = start
+                if received is not None:
+                    received(size)
                 while True:
                     cancel()
                     if time.monotonic() >= deadline:
@@ -250,6 +252,8 @@ def _save_part(path, part, url, cancel):
                     if size > part.size:
                         raise ValueError("GPU response exceeds expected size")
                     dest.write(chunk)
+                    if received is not None:
+                        received(size)
                 if size != part.size:
                     raise OSError("Incomplete GPU part; the next attempt can resume")
         cancel()
@@ -355,7 +359,53 @@ def _checked_exe(destination, manifest):
     return exe
 
 
-def install_gpu_runtime(manifest, cache_root, probe, *, progress=None, cancelled=None) -> Path:
+def _part_cache(cache_root, manifest):
+    root = cache_root.absolute()
+    if not _digest_string(manifest.identity):
+        raise ValueError("Invalid manifest cache identity")
+    return root, root / manifest.identity[:32] / "parts"
+
+
+def clear_gpu_downloads(manifest, cache_root) -> int:
+    """Remove only this release's saved downloads, with the install lock held."""
+    root, parts = _part_cache(cache_root, manifest)
+    dirs = (root.parent, root, parts.parent, parts)
+
+    def available():
+        for directory in dirs:
+            if not os.path.lexists(directory):
+                return False
+            if not _plain(directory, directory=True):
+                raise ValueError("GPU cache path is not a regular directory")
+        return True
+
+    if not available():
+        return 0
+    with _exclusive(root):
+        if not available():
+            return 0
+        selected = []
+        for index in range(1, len(manifest.parts) + 1):
+            name = f"{RUNTIME_ID}.zip.{index:03d}"
+            for filename in (name, name + ".partial"):
+                path = parts / filename
+                if not os.path.lexists(path):
+                    continue
+                if not _plain(path):
+                    raise ValueError("Unexpected file type in the GPU download cache")
+                selected.append(path)
+        removed = 0
+        for path in selected:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed += 1
+        return removed
+
+
+def install_gpu_runtime(manifest, cache_root, probe, *, progress=None, cancelled=None,
+                        transfer_progress=None) -> Path:
     """Download/verify, stage a fresh GPU build, and publish only after a GPU probe.
 
     A previous extracted build is never reused. Only SHA-verified archive
@@ -372,21 +422,31 @@ def install_gpu_runtime(manifest, cache_root, probe, *, progress=None, cancelled
         if progress is not None:
             progress(phase)
 
-    cache_root = cache_root.absolute()
+    cache_root, parts_dir = _part_cache(cache_root, manifest)
     _directory(cache_root)
     with _exclusive(cache_root):
-        key = cache_root / manifest.identity[:32]
+        key = parts_dir.parent
         _directory(key)
-        parts_dir = key / "parts"
         _directory(parts_dir)
         note("checking")
         missing = [part for part in manifest.parts if not _cached(parts_dir / part.name, part, cancel)]
-        required = sum(part.size for part in missing) + manifest.download_bytes + manifest.unpacked_bytes + RESERVE
+        missing_bytes = sum(part.size for part in missing)
+        compressed = manifest.download_bytes
+        required = missing_bytes + compressed + manifest.unpacked_bytes + RESERVE
         if shutil.disk_usage(key).free < required:
             raise OSError("Not enough free disk space for the GPU runtime")
+        verified_bytes = compressed - missing_bytes
+
+        def report_received(unverified):
+            if transfer_progress is not None:
+                transfer_progress(verified_bytes, unverified, compressed)
+
         for index, part in enumerate(missing, 1):
             note(f"download {index}/{len(missing)}")
-            _save_part(parts_dir / part.name, part, f"{REPO}/{manifest.tag}/{part.name}", cancel)
+            _save_part(parts_dir / part.name, part, f"{REPO}/{manifest.tag}/{part.name}", cancel,
+                       received=report_received)
+            verified_bytes += part.size
+            report_received(0)
         note("assembling")
         with tempfile.TemporaryDirectory(dir=key, prefix="stage-") as stage_name:
             stage = Path(stage_name)

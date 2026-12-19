@@ -154,6 +154,7 @@ def main() -> None:
                         MenuAction("CUDA版を取得して起動…", controller.request_start),
                         MenuAction("準備状況", controller.show_status),
                         MenuAction("準備を中止", controller.cancel),
+                        MenuAction("この版のダウンロードを削除…", controller.request_clear_downloads),
                     ])]
                     window.events.closing += controller.cancel
                     menu_options["menu"] = menu

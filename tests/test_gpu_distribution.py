@@ -275,3 +275,73 @@ def test_cancel_preserves_prefix_and_trusted_final(tmp_path, monkeypatch):
         gpu._save_part(final, part, gpu.REPO, cancel)
     assert partial.read_bytes() == payload[:8]
     assert final.read_bytes() == b"existing output is not replaced by cancelled transfer"
+
+
+def test_transfer_distinguishes_received_bytes_from_verified_parts(bundle):
+    manifest, cache, _, _ = bundle
+    reports = []
+    gpu.install_gpu_runtime(manifest, cache, lambda _: True,
+                            transfer_progress=lambda *counts: reports.append(counts))
+    assert reports[0] == (0, 0, manifest.download_bytes)
+    assert (0, manifest.parts[0].size, manifest.download_bytes) in reports
+    assert (manifest.parts[0].size, 0, manifest.download_bytes) in reports
+    assert reports[-1] == (manifest.download_bytes, 0, manifest.download_bytes)
+    assert all(verified + unverified <= total for verified, unverified, total in reports)
+
+
+def test_cleanup_only_removes_current_release_downloads(bundle, tmp_path):
+    manifest, cache, _, _ = bundle
+    installed = gpu.install_gpu_runtime(manifest, cache, lambda _: True)
+    parts = installed.parent.parent / "parts"
+    partial = parts / (manifest.parts[0].name + ".partial")
+    partial.write_bytes(b"retained partial fixture")
+    old = cache / "other-build" / "parts"
+    old.mkdir(parents=True)
+    old_part = old / manifest.parts[0].name
+    old_part.write_bytes(b"older release")
+    unexpected = parts / "unrecognized"
+    unexpected.write_bytes(b"keep")
+    cpu_data = tmp_path / "cpu-settings.json"
+    cpu_data.write_bytes(b"also keep")
+
+    assert gpu.clear_gpu_downloads(manifest, cache) == len(manifest.parts) + 1
+    assert not partial.exists()
+    assert all(not (parts / part.name).exists() for part in manifest.parts)
+    assert installed.read_bytes() == EXE and old_part.read_bytes() == b"older release"
+    assert unexpected.read_bytes() == b"keep" and cpu_data.read_bytes() == b"also keep"
+
+
+def test_cleanup_missing_cache_does_not_create_it(bundle):
+    manifest, cache, _, _ = bundle
+    assert gpu.clear_gpu_downloads(manifest, cache) == 0
+    assert not cache.exists()
+
+
+def test_cleanup_requires_consent_and_install_lock(bundle, monkeypatch):
+    manifest, cache, _, _ = bundle
+    installed = gpu.install_gpu_runtime(manifest, cache, lambda _: True)
+    part = installed.parent.parent / "parts" / manifest.parts[0].name
+    desktop = gpu_desktop.GpuDesktop((manifest, CERT), cache, lambda: False,
+                                     notify=lambda _text, confirm=False: 7)
+    desktop.clear_downloads()
+    assert part.exists()
+    with gpu._exclusive(cache):
+        with pytest.raises(RuntimeError, match="Another GPU installation"):
+            gpu.clear_gpu_downloads(manifest, cache)
+    assert part.exists()
+    notes = []
+    desktop.notify = lambda msg, confirm=False: (notes.append(msg), 6)[-1]
+    desktop.clear_downloads()
+    assert not part.exists() and installed.is_file() and "件削除" in notes[-1]
+
+
+def test_cleanup_does_not_follow_or_remove_unexpected_directory(bundle):
+    manifest, cache, _, _ = bundle
+    installed = gpu.install_gpu_runtime(manifest, cache, lambda _: True)
+    parts = installed.parent.parent / "parts"
+    unaffected = parts / manifest.parts[0].name
+    unexpected = parts / (manifest.parts[-1].name + ".partial")
+    unexpected.mkdir()
+    with pytest.raises(ValueError, match="Unexpected file type"):
+        gpu.clear_gpu_downloads(manifest, cache)
+    assert unaffected.is_file() and unexpected.is_dir() and installed.is_file()
