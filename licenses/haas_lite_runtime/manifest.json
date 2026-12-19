@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "notices": [
+    {
+      "name": "CPython-3.13.12-Windows-LICENSE.txt",
+      "size": 33861,
+      "sha256": "62bec384df47b0328307db41455ff6ea2559e5546b394ac69148561b21703120",
+      "source": "CPython 3.13.12, Python Software Foundation Windows installer LICENSE.txt (includes bundled third-party notices); https://www.python.org/downloads/release/python-31312/",
+      "installer_only": false
+    },
+    {
+      "name": "PyInstaller-6.22.3-COPYING.txt",
+      "size": 32604,
+      "sha256": "0598064c7d2718e38d7914a7d08343b2fa008e3bea9ebba2aa7a6ffa5900dd64",
+      "source": "PyInstaller 6.22.3 Windows build tool wheel, dist-info/licenses/COPYING.txt; includes bootloader exception; https://pypi.org/project/pyinstaller/6.22.3/",
+      "installer_only": false
+    },
+    {
+      "name": "WebView2-1.0.3856.49-LICENSE.txt",
+      "size": 1487,
+      "sha256": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+      "source": "Microsoft.Web.WebView2 1.0.3856.49 NuGet SDK (LICENSE.txt); https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3856.49",
+      "installer_only": false
+    },
+    {
+      "name": "WebView2-1.0.3856.49-NOTICE.txt",
+      "size": 3894,
+      "sha256": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90",
+      "source": "Microsoft.Web.WebView2 1.0.3856.49 NuGet SDK (NOTICE.txt); https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3856.49",
+      "installer_only": false
+    },
+    {
+      "name": "pythonnet-LICENSE.txt",
+      "size": 1104,
+      "sha256": "e1dc3a6ff017a6800dc27a7220500f512b95fbcd996d38ebbbff85c693245369",
+      "source": "pythonnet 3.2.1 Windows build wheel, dist-info/licenses/LICENSE; https://pypi.org/project/pythonnet/3.2.1/",
+      "installer_only": false
+    },
+    {
+      "name": "Velopack-1.2.161-LICENSE.txt",
+      "size": 1091,
+      "sha256": "91845db83551c877ebbb1118e0fb92e4e527290d23b995c55dcd438b3293943f",
+      "source": "Velopack SDK upstream at release commit; https://github.com/velopack/velopack/blob/92d6a1c91716729d449034df5c50307dcce39493/LICENSE",
+      "installer_only": true
+    }
+  ],
+  "runtime_files": [
+    {
+      "path": "onnxruntime/LICENSE",
+      "size": 1094,
+      "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+    },
+    {
+      "path": "onnxruntime/ThirdPartyNotices.txt",
+      "size": 331175,
+      "sha256": "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866"
+    },
+    {
+      "path": "webview/lib/Microsoft.Web.WebView2.Core.dll",
+      "size": 649800,
+      "sha256": "8219a3135436c147f8eb02fb831e99596103eebc18b6d7b794ca93f4c67018a2"
+    },
+    {
+      "path": "webview/lib/Microsoft.Web.WebView2.WinForms.dll",
+      "size": 39016,
+      "sha256": "c48f8d729dc531288d2c53a6241effe7922ed1b947850b2442008a945c098c48"
+    },
+    {
+      "path": "webview/lib/runtimes/win-arm64/native/WebView2Loader.dll",
+      "size": 147016,
+      "sha256": "0937030efc718f3da77c5e0978fb5046e381d0bb7b01acaad31a535a1b588a33"
+    },
+    {
+      "path": "webview/lib/runtimes/win-x64/native/WebView2Loader.dll",
+      "size": 161864,
+      "sha256": "eb5335edeaa6f2122c044e82aab2351dc8c9b4e0fe5e578c71922fb61be285e7"
+    },
+    {
+      "path": "webview/lib/runtimes/win-x86/native/WebView2Loader.dll",
+      "size": 121928,
+      "sha256": "04814b2c59314c6452d61b821a4a3a5c5f8e8577b55b985f6a7a4b59f8907ec5"
+    }
+  ]
+}

@@ -35,7 +35,7 @@
     const active = state !== 'idle';
     liveStart.disabled = active || busy || recognitionBlocked();
     liveStop.disabled = !['capturing','starting'].includes(state);
-    $('asrNoiseReduction').disabled = active || busy;
+    $('asrNoiseReduction').disabled = latestModelHealth?.profile === 'haas-onnx' || active || busy;
     $('start').hidden = mode === 'live';
     $('start').disabled = busy || !selectedFile || recognitionBlocked();
     $('copy').disabled = !$('result').value;
@@ -43,6 +43,7 @@
   }
   // Keep existing file upload / record-and-transcribe paths intact.
   tab = function(next) {
+    if (next === 'live' && latestModelHealth?.profile === 'haas-onnx') return;
     if (state !== 'idle' || busy) {
       error('実行中の処理を終了してから入力方法を切り替えてください。');
       return;
@@ -239,7 +240,7 @@
   }
 
   async function beginLive() {
-    if (state !== 'idle' || busy || recognitionBlocked()) return;
+    if (latestModelHealth?.profile === 'haas-onnx' || state !== 'idle' || busy || recognitionBlocked()) return;
     state = 'starting';
     stopAsked = false;
     committedParts = [];

@@ -25,11 +25,16 @@ def app_home() -> Path:
     return PROJECT_ROOT
 
 
+def app_data_namespace() -> str:
+    return "RumbleJapaneseHaasLite" if os.getenv("RUMBLE_PROFILE") == "haas-onnx" else "RumbleJapanese"
+
+
 def user_data_dir() -> Path:
     base = os.getenv("LOCALAPPDATA")
     if base:
-        return Path(base) / "RumbleJapanese"
-    return Path.home() / ".cache" / "rumble-japanese"
+        return Path(base) / app_data_namespace()
+    cache_name = "rumble-japanese-haas-lite" if app_data_namespace() == "RumbleJapaneseHaasLite" else "rumble-japanese"
+    return Path.home() / ".cache" / cache_name
 
 
 def user_models_dir() -> Path:

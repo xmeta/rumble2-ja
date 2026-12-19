@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "target": "windows-x64-haas-lite",
+  "upstream": {
+    "commit": "bd505dec27ddadfdee2ee870c7eec1660a6806ae",
+    "tree": "874db09fe35f36fad1f6fb28c29fcd46d6f379c1",
+    "source_archive_url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/bd505dec27ddadfdee2ee870c7eec1660a6806ae",
+    "source_archive_bytes": 18623521,
+    "source_archive_sha256": "d7839e9eb0b31512835372bf4a70da5417e009fceedf1e790a9e55c31235e4e1"
+  },
+  "binary": {
+    "bytes": 31175680,
+    "sha256": "238d4d8f7ca5111038f653fdb5d7005be1817aadaced9939f662e0c9362d4282"
+  },
+  "license": {
+    "upstream_path": "COPYING.LGPLv2.1",
+    "bytes": 26517,
+    "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+  },
+  "corresponding_source": {
+    "name": "FFmpeg-bd505dec-haas-corresponding-source-private.zip",
+    "bytes": 18502752,
+    "sha256": "103de8860e6960a319ae163db2e1c98d260d29429c43ab43ad5329a99f626d04",
+    "build_script": "build-ffmpeg-trace.sh",
+    "build_instructions": "SOURCE-README.md",
+    "toolchain_lock": "toolchain-plan.txt"
+  }
+}
