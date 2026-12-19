@@ -5,6 +5,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 import re
+from runpy import run_path
 import stat
 
 MODULES = frozenset({"torch", "torchaudio", "torchvision", "transformers", "silero_vad", "sherpa_onnx", "inworld"})
@@ -42,10 +43,16 @@ def check_proxy_notice(bundle: Path) -> None:
         raise ValueError("ProxyTools BSD notice missing or changed")
 
 
+def check_runtime_notices(bundle: Path, *, installer: bool) -> None:
+    helper = run_path(str(Path(__file__).with_name("haas_lite_notices.py")))
+    helper["verify_installed_notices"](bundle, installer=installer)
+
+
 def audit(bundle: Path, *, with_velopack: bool = False) -> tuple[int, int]:
     from PyInstaller.archive.readers import CArchiveReader
 
     check_proxy_notice(bundle)
+    check_runtime_notices(bundle, installer=with_velopack)
     app = bundle / "RumbleJapanese-HaasOnnx.exe"
     if not app.is_file():
         raise ValueError("Candidate executable not found")

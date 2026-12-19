@@ -486,3 +486,21 @@ if ($LASTEXITCODE -ne 0) { throw "Overlay dependencies are incomplete" }
 未署名のプレビューを出す場合は、署名なしと配布ファイルの SHA-256 を明示します。
 Windows の保護に阻まれた場合は検証失敗とし、保護を変更または回避しません。
 標準版の `v*` 公開ワークフローを Haas Lite には使用しません。
+
+#### Haas Lite のランタイム通知
+
+Haas Lite の凍結には Windows CPython 3.13.12、PyInstaller 6.22.3、
+pythonnet 3.2.1、ONNX Runtime 1.24.3 を使います。標準版の依存設定は変更しません。
+[固定した通知・実バイナリの照合台帳](licenses/haas_lite_runtime/manifest.json) は、
+Windows版CPythonの通知、PyInstallerのブートローダー例外を含むCOPYING、
+pythonnet、WebView2 SDK NuGet 1.0.3856.49のLICENSEとNOTICE、
+インストーラー版だけのVelopack SDKライセンスの原文・出典・ハッシュを保持します。
+凍結後は、同梱通知に加えてWebView2の5 DLLとONNX Runtimeの通知も
+信頼するソース側の台帳を基準に照合します。Edgeランタイム本体やモデル重みを
+同梱しているという意味ではありません。
+
+この台帳は列挙したファイルの確認であり、配布適格性の認定ではありません。
+現候補に入るFFmpegの対応ソース（固定ビルド、静的リンク依存、パッチ、設定と
+提供方法）、同梱のMSVC/UCRTの供給元・再配布条件、Velopackのネイティブ依存と
+包装時に追加される更新器・スタブの通知は別途確認が必要です。未確認のまま
+この候補を公開しません。

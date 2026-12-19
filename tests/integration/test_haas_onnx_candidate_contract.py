@@ -61,7 +61,7 @@ class CandidateContractTest(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch.dict(
             sys.modules, {"PyInstaller.archive.readers": SimpleNamespace(CArchiveReader=Archive)}
-        ):
+        ), patch.object(audit, "check_runtime_notices"):
             bundle = Path(tmp)
             license_path = bundle / "_internal/licenses/proxy_tools-0.1.0-LICENSE.txt"
             license_path.parent.mkdir(parents=True)

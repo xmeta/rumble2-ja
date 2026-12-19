@@ -4,6 +4,7 @@ from hashlib import sha256
 from importlib.metadata import version
 import os
 from pathlib import Path
+from runpy import run_path
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
@@ -11,10 +12,17 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dyn
 if sys.platform != "win32":
     raise RuntimeError("This candidate spec is for Windows")
 root = Path(SPECPATH).resolve().parent
+if sys.version_info[:3] != (3, 13, 12):
+    raise RuntimeError("Haas Lite candidate requires the Windows CPython 3.13.12 notice set")
+for package, expected in {"pyinstaller": "6.22.3", "pythonnet": "3.2.1", "onnxruntime": "1.24.3"}.items():
+    if version(package) != expected:
+        raise RuntimeError(f"Haas Lite candidate requires {package}=={expected} for its runtime notice set")
 installer_build = os.getenv("RUMBLE_HAAS_VELOPACK", "0")
 if installer_build not in {"0", "1"}:
     raise RuntimeError("RUMBLE_HAAS_VELOPACK must be 0 or 1")
 with_velopack = installer_build == "1"
+notice_args = run_path(str(root / "packaging" / "haas_lite_notices.py"))["build_notice_files"]
+runtime_notices = notice_args(installer=with_velopack)
 entry = "windows_haas_velopack_main.py" if with_velopack else "windows_haas_onnx_main.py"
 notice = root / "licenses" / "proxy_tools-0.1.0-LICENSE.txt"
 if sha256(notice.read_bytes()).hexdigest() != "a428fb8a2e762af3eb0a6edbbb88e9b42ccfee80fd9b423958bcacf9b9abbfe4":
@@ -58,7 +66,7 @@ a = Analysis(
     datas=[(str(root / "static"), "static"),
            (str(root / "licenses" / "Haas-ASR-APACHE-2.0.txt"), "licenses"),
            (str(notice), "licenses")]
-          + [(str(p), "candidate_ffmpeg") for p in ffmpeg] + web_data + ort_data + velo_data,
+          + [(str(p), "candidate_ffmpeg") for p in ffmpeg] + web_data + ort_data + velo_data + runtime_notices,
     hiddenimports=["pythonnet", "uvicorn.protocols.http.h11_impl",
                    "uvicorn.lifespan.on", "uvicorn.loops.asyncio"] + web_imports + ort_imports + velo_imports,
     excludes=excluded, noarchive=False,

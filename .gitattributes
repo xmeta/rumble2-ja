@@ -11,3 +11,4 @@
 *.ico binary
 
 licenses/proxy_tools-0.1.0-LICENSE.txt -text
+licenses/haas_lite_runtime/*.txt -text whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol
