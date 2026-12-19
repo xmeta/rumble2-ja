@@ -345,6 +345,12 @@ v0.1.2 の配布EXEでは、Transformers 5.25.0 が依存する `kernels` の `p
 
 ### Velopack インストーラー（開発中）
 
-Issue #11 の実験用CIは Velopack 1.2.161 の Setup.exe と更新パッケージを生成し、2 GiB制限（公開可否を別途報告）およびMOTW付きインストール後のCLR読み込みを検証します。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に ` .venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。
+Issue #11 の実験用PR CIは、CPU/CUDAの凍結版とポータブル版の起動を確認し、Velopack 1.2.161 の Setup.exe と更新パッケージを生成します。2 GiB制限とダウンロード元の印（MOTW）の付与・読み戻しを確認しますが、ホスト型CIでは Setup.exe を起動しません。PR CIの成功はインストール成功・公開承認を意味しません。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に `.venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。
 
-CUDA分離方針（Issue #11）：実験CIでCPU版とCUDA版の同一アプリを別々に生成し、容量とインストール互換性を比較します。CPU版はGPU実行環境の取得前にも動作するベース候補です。GPUランタイムの取得・切替は未実装であり、既存CUDAポータブル版は維持します。
+**Velopackを公開する前の実機確認（必須）**
+
+1. 公開対象の各バリアントについて、署名済み Setup.exe と、承認済みリリース記録にあるSHA-256・署名証明書の拇印を用意します。既存アプリのないクリーンな対話可能Windowsを使い、SmartScreenなど既定の保護を有効にしたまま、配布時と同じダウンロード経路でMOTWの付いたファイルを取得します。
+2. 起動前に `./packaging/verify_velopack_installed.ps1 -SetupPath <Setup.exe> -ExpectedSha256 <SHA256> -ExpectedSignerThumbprint <拇印> -PreflightOnly` で、配布候補の一致・署名・MOTWを確認します。通常のWindowsシェルからインストールします。保護機能でブロックされた場合や、事前に決めた時間内に起動・確認が完了しない場合は失敗として記録し、保護は解除しません。
+3. 同じコマンドから `-PreflightOnly` を外し、承認済みリリース記録にある配布候補パッケージ内の実行ファイルのSHA-256を `-ExpectedExeSha256` に指定します。インストール済み実行ファイルの一致、CLR DLLのMOTW、凍結されたASR/GUIランタイム、実SDKライフサイクルを確認します。同じWindowsユーザーで正常起動を目視し、候補SHA-256・署名者と証明書の拇印・検証結果を記録します。ここでは文字起こしやCUDA実機動作は検証しません。署名、インストール、検証のどれかが未実施または失敗なら、Velopack公開は保留です。
+
+CUDA分離方針（Issue #11）：実験CIでCPU版とCUDA版の同一アプリを別々に生成し、容量はCI、インストール互換性は公開前の実機でそれぞれ比較します。CPU版はGPU実行環境の取得前にも動作するベース候補です。GPUランタイムの取得・切替は未実装であり、既存CUDAポータブル版は維持します。

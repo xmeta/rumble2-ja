@@ -163,58 +163,7 @@ jobs:
           $setup = Get-ChildItem velopack_assets -Filter '*-Setup.exe' | Select-Object -First 1
           Set-Content -LiteralPath $setup.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
           if ((Get-Content -LiteralPath $setup.FullName -Stream Zone.Identifier -Raw) -notmatch 'ZoneId=3') { throw 'Missing setup MOTW' }
-      - name: Silent installer with progress
-        timeout-minutes: 12
-        shell: pwsh
-        run: |
-          $setup = Get-ChildItem velopack_assets -Filter '*-Setup.exe' | Select-Object -First 1
-          $watch = [Diagnostics.Stopwatch]::StartNew()
-          Write-Host "Before Start-Process: setup=$($setup.Name) bytes=$($setup.Length) session=$([Diagnostics.Process]::GetCurrentProcess().SessionId)"
-          # Preserve the normal Windows shell launch and MOTW security checks.
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList '--silent' -PassThru
-          Write-Host "After Start-Process: PID=$($p.Id) elapsed=$($watch.Elapsed.TotalSeconds)s"
-          if (-not $p) { throw 'Installer launch returned no process' }
-          while (-not $p.WaitForExit(15000)) {
-            $p.Refresh()
-            Write-Host "Installer PID=$($p.Id) elapsed=$($watch.Elapsed.TotalSeconds)s CPU=$($p.TotalProcessorTime) free=$((Get-PSDrive C).Free)"
-            if ($watch.Elapsed.TotalSeconds -ge 600) {
-              $p.Kill()
-              throw 'Installer timeout'
-            }
-          }
-          Write-Host "Installer exit=$($p.ExitCode) elapsed=$($watch.Elapsed.TotalSeconds)s"
-          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
-      - name: Verify installed DLL metadata
-        shell: pwsh
-        run: |
-          $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
-          $dll = Join-Path (Split-Path $exe) '_internal/pythonnet/runtime/Python.Runtime.dll'
-          if (-not (Test-Path -LiteralPath $dll)) { throw 'Installed DLL missing' }
-          if (Get-Item -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'Installed DLL inherited MOTW' }
-      - name: Verify installed ASR runtime
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
-          $report = Join-Path $env:RUNNER_TEMP 'installed-runtime.json'
-          $p = Start-Process -FilePath $exe -ArgumentList @('--verify-runtime', ('"' + $report + '"')) -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Installed runtime timeout' }
-          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw 'Installed runtime failed' }
-          $r = Get-Content $report -Raw | ConvertFrom-Json
-          if (-not $r.ok -or -not $r.windows_gui_runtime) { throw 'Installed GUI runtime failed' }
-          Get-Content $report
-      - name: Verify installed SDK lifecycle
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
-          $report = Join-Path $env:RUNNER_TEMP 'installed-lifecycle.json'
-          $p = Start-Process -FilePath $exe -ArgumentList @('--verify-lifecycle', ('"' + $report + '"')) -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Installed lifecycle timeout' }
-          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw 'Installed lifecycle failed' }
-          $r = Get-Content $report -Raw | ConvertFrom-Json
-          if (-not $r.ok -or -not $r.frozen) { throw 'Installed lifecycle invalid' }
-      - name: Collect bounded installer diagnostics
+      - name: Collect bounded packaging diagnostics
         if: failure()
         timeout-minutes: 2
         shell: pwsh
@@ -223,7 +172,7 @@ jobs:
           Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | ConvertTo-Json | Set-Content installer_diagnostics/disk.json
           $processes = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'RumbleJapanese|Velopack|Update|Setup|smartscreen|consent' } | Select-Object Id,ProcessName,CPU,StartTime)
           ConvertTo-Json -InputObject $processes | Set-Content installer_diagnostics/processes.json
-          foreach ($name in @('portable-lifecycle.json','installed-runtime.json','installed-lifecycle.json')) {
+          foreach ($name in @('portable-lifecycle.json')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path installer_diagnostics }
           }
@@ -242,10 +191,12 @@ jobs:
           path: installer_diagnostics/
           retention-days: 7
           if-no-files-found: warn
-      - name: Report GitHub release eligibility
+      - name: Report package size and pre-release install status
         if: always()
         shell: pwsh
         run: |
+          '## Installed Windows verification: NOT RUN in CI' >> $env:GITHUB_STEP_SUMMARY
+          'A clean Windows install of the signed candidate is a separate release requirement. See README_WINDOWS.md.' >> $env:GITHUB_STEP_SUMMARY
           if (-not (Test-Path velopack_assets)) { throw 'No packages produced' }
           $oversized = @(Get-ChildItem velopack_assets -File | Where-Object Length -GE 2GB)
           if ($oversized.Count) {
