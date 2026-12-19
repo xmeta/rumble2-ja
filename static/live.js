@@ -249,6 +249,8 @@
     renderTranscript();
     $('liveAgreementLabel').textContent = '安定した文頭の判定を待っています';
     $('result').value = '';
+    resultSource = null;
+    resultLabel();
     $('duration').textContent = '';
     error('');
     setBusy(true);

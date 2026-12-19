@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let selectedFile=null, recorder=null, micStream=null, parts=[], recordingStart=0, clock=null, jobId=null, polling=null, previewUrl=null, busy=false, clearCancelRequested=false;
+let selectedFile=null, recorder=null, micStream=null, parts=[], recordingStart=0, clock=null, job=null, resultSource=null, previewUrl=null, busy=false, clearCancelRequested=false;
 function noiseSettings(){
   const enabled=$('asrNoiseReduction').checked;
   const clear=$('asrNoiseModel').value==='clear';
@@ -160,27 +160,86 @@ $('record').onclick=async()=>{
   }catch(e){error('マイクを利用できません: '+e.message);}
 };
 $('stop').onclick=()=>{if(recorder&&recorder.state==='recording'){clearInterval(clock);recorder.stop();$('stop').disabled=true;}};
-async function request(path, options){const response=await fetch(path,options);let data;try{data=await response.json();}catch{throw Error('サーバー応答を読み取れません');}if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:`HTTP ${response.status}`);return data;}
-async function poll(){
-  if(!jobId)return;
+async function request(path, options){
+  const response=await fetch(path,options);
+  let data;
+  try{data=await response.json();}catch{throw Object.assign(Error('サーバー応答を読み取れません'),{httpStatus:response.status});}
+  if(!response.ok)throw Object.assign(Error(typeof data.detail==='string'?data.detail:`HTTP ${response.status}`),{httpStatus:response.status});
+  return data;
+}
+const JOB_GET_TIMEOUT=8000, JOB_RETRY_LIMIT=3;
+function jobPath(current){return '/api/jobs/'+encodeURIComponent(current.id);}
+function resultLabel(previous=false){
+  $('resultSource').textContent=resultSource?(previous?'前回の確定結果：':'確定結果：')+resultSource:'';
+}
+function finishJob(current){
+  if(job!==current)return;
+  clearTimeout(current.timer);
+  job=null;
+  $('recheckJob').hidden=true;
+  setBusy(false);
+  refreshModelHealth().catch(()=>{});
+}
+function scheduleJob(current,delay){
+  current.timer=setTimeout(()=>pollJob(current),delay);
+}
+async function pollJob(current){
+  if(job!==current||current.inFlight)return;
+  clearTimeout(current.timer);
+  current.inFlight=true;
+  $('recheckJob').hidden=true;
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),JOB_GET_TIMEOUT);
   try{
-    const info=await request('/api/jobs/'+jobId);
+    const info=await request(jobPath(current),{signal:controller.signal});
+    if(job!==current)return;
+    if(!info||info.id!==current.id||!['queued','running','done','error','cancelled'].includes(info.state))
+      throw Error('状態応答が不正です');
+    current.failures=0;
+    error('');
     status(info.message,info.progress);
     if(info.duration!=null)$('duration').textContent=(info.duration/60).toFixed(1)+' 分';
-    if(info.text)$('result').value=info.text;
+    if(info.state==='done'){
+      $('result').value=info.text||'';
+      resultSource=current.source;
+      resultLabel();
+      $('copy').disabled=!$('result').value;
+      $('download').disabled=!$('result').value;
+    }
     if(['done','error','cancelled'].includes(info.state)){
-      clearInterval(polling);polling=null;setBusy(false);
       if(info.error)error(info.error);
       if(info.state==='cancelled')error('処理を中止しました。');
-      $('copy').disabled=!$('result').value;$('download').disabled=!$('result').value;
-      jobId=null;
-      refreshModelHealth().catch(()=>{});
+      finishJob(current);
+    }else scheduleJob(current,900);
+  }catch(e){
+    if(job!==current)return;
+    if(e.httpStatus===404){
+      status('処理状況を復元できません',0);
+      error('ジョブが見つかりません。必要なら手動で文字起こしを開始してください。');
+      finishJob(current);
+    }else if(++current.failures<=JOB_RETRY_LIMIT){
+      error('接続が一時的に切れました。同じ処理の状況を確認し直します。');
+      scheduleJob(current,900*2**(current.failures-1));
+    }else{
+      status('処理状況の確認を一時停止',0);
+      error('確認の上限に達しました。「処理状況を再確認」で同じ処理を確認できます。');
+      $('recheckJob').hidden=false;
     }
-  }catch(e){clearInterval(polling);polling=null;setBusy(false);error('状態の確認に失敗しました: '+e.message);}
+  }finally{
+    clearTimeout(timeout);
+    current.inFlight=false;
+  }
 }
+$('recheckJob').onclick=()=>{
+  if(!job||job.inFlight||$('recheckJob').hidden)return;
+  job.failures=0;
+  void pollJob(job);
+};
 $('start').onclick=async()=>{
-  if(!selectedFile||busy||recognitionBlocked())return;
-  error('');$('result').value='';$('copy').disabled=true;$('download').disabled=true;
+  if(!selectedFile||job||busy||recognitionBlocked())return;
+  error('');resultLabel(true);
+  const source=selectedFile.name;
+  let sending=false;
   setBusy(true);status('ファイルを送信しています',0);
   try{
     validateClear();
@@ -204,16 +263,48 @@ $('start').onclick=async()=>{
     data.append('noise_reduction',String($('asrNoiseReduction').checked && $('asrNoiseModel').value==='inworld'));
     const focusToken=await uploadHaasFocus();
     if(focusToken)data.append('focus_token',focusToken);
+    if(clearCancelRequested)throw Error('処理を中止しました');
+    sending=true;
     const response=await request('/api/transcribe',{method:'POST',body:data});
-    jobId=response.job_id;await poll();if(jobId)polling=setInterval(poll,900);
-  }catch(e){error(e.message);setBusy(false);status('エラー',0);}
+    if(typeof response?.job_id!=='string'||!response.job_id)throw Error('ジョブIDを確認できません');
+    job={id:response.job_id,source,failures:0,inFlight:false,timer:null,cancelling:false};
+    const current=job;
+    if(clearCancelRequested)void cancelJob(current);
+    await pollJob(current);
+  }catch(e){
+    const unknown=sending&&!(e.httpStatus>=400&&e.httpStatus<500);
+    error(unknown?'送信結果を確認できません。処理が始まっている可能性があります。音声は自動で再送しません。状況を確認してから、必要な場合だけ手動で開始してください。':e.message);
+    setBusy(false);status(unknown?'送信結果が不明です':'エラー',0);
+  }
 };
-$('cancel').onclick=async()=>{if(jobId)try{await request('/api/jobs/'+jobId+'/cancel',{method:'POST'});$('cancel').disabled=true;}catch(e){error(e.message);}else clearCancelRequested=true;};
+async function cancelJob(current){
+  if(current.cancelling)return;
+  current.cancelling=true;
+  $('cancel').disabled=true;
+  try{
+    await request(jobPath(current)+'/cancel',{method:'POST'});
+    if(job===current&&!$('recheckJob').hidden){
+      current.failures=0;
+      void pollJob(current);
+    }
+  }
+  catch(e){
+    if(job!==current)return;
+    current.cancelling=false;
+    $('cancel').disabled=false;
+    error(e.message);
+  }
+}
+$('cancel').onclick=()=>{
+  if(job)return cancelJob(job);
+  clearCancelRequested=true;
+  $('cancel').disabled=true;
+};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('result').value);$('copy').textContent='コピーしました';setTimeout(()=>$('copy').textContent='テキストをコピー',1600);}catch(e){error('コピーに失敗しました: '+e.message);}};
 $('download').onclick=()=>{
  const blob=new Blob([$('result').value],{type:'text/plain;charset=utf-8'});
  const url=URL.createObjectURL(blob),link=document.createElement('a');
- link.href=url;link.download=(selectedFile?.name||'recording').replace(/\.[^.]+$/,'')+'.txt';
+ link.href=url;link.download=(resultSource||'recording').replace(/\.[^.]+$/,'')+'.txt';
  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
 updateRecognitionButtons();
