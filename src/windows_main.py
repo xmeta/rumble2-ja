@@ -28,6 +28,33 @@ def show_error(message: str) -> None:
     import ctypes
     ctypes.windll.user32.MessageBoxW(None, message, "Rumble 日本語文字起こし", 0x10)
 
+def blocked_gui_assembly(home: Path) -> Path | None:
+    """Detect Internet-zone metadata without changing Windows security settings."""
+    dll = home / "_internal" / "pythonnet" / "runtime" / "Python.Runtime.dll"
+    try:
+        zone = Path(str(dll) + ":Zone.Identifier").read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    for line in zone.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip().lower() == "zoneid" and value.strip() in {"3", "4"}:
+            return dll
+    return None
+
+
+def verify_gui_runtime() -> None:
+    blocked = blocked_gui_assembly(HOME)
+    if blocked is not None:
+        raise RuntimeError(
+            "WindowsがダウンロードしたDLLをブロックしています (Mark of the Web)。\n"
+            "公式ReleaseのSHA-256を確認し、7zのプロパティでブロックを解除してから新しいフォルダーへ展開してください。\n"
+            "既存フォルダーの場合は、信頼できる配布物と確認した上でPowerShellのUnblock-Fileを使用してください。\n"
+            f"対象: {blocked}"
+        )
+    import clr
+    import webview.platforms.winforms
+
+
 def bind_local_socket() -> tuple[socket.socket, int]:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -61,6 +88,8 @@ def verify_runtime(report_path: Path) -> int:
         assert modeling_qwen3_asr is not None and torch.zeros(1).item() == 0
         assert OnnxTranscriber is not None and Vocabulary is not None
         assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
+        verify_gui_runtime()
+        report["windows_gui_runtime"] = True
         report.update(ok=True, transformers=transformers.__version__, torch=torch.__version__,
                       onnxruntime=onnxruntime.__version__, haas_v15_runtime=True)
     except Exception:
@@ -71,6 +100,7 @@ def verify_runtime(report_path: Path) -> int:
 def main() -> None:
     multiprocessing.freeze_support()
     try:
+        verify_gui_runtime()
         import uvicorn
         from app import app, cleanup_stale_temp_dirs
         import webview
@@ -116,7 +146,7 @@ def main() -> None:
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "last-error.log").write_text(details, encoding="utf-8")
         show_error("アプリの起動に失敗しました。\n\nログ: " + str(log_dir / "last-error.log")
-                   + "\n\n" + details[-750:])
+                   + "\n\n" + str(sys.exc_info()[1]) + "\n\n" + details[-750:])
         raise
 
 if __name__ == "__main__":

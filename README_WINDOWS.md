@@ -40,6 +40,7 @@ RumbleJapanese/
 GitHub Releases ではモデル重みを同梱しないクライアント本体（`RumbleJapanese-<tag>-win64.7z`、1.9GB超の場合のみ分割）を公開しています。
 
 1. [Releases](https://github.com/xmeta/rumble2-ja/releases) からアーカイブをダウンロードし、最新の7-Zipで展開します（必要に応じて `SHA256SUMS.txt` で検証。古い7-Zip 18.05では一部の圧縮方式に非対応です）。
+   **Windowsのブロック解除:** 公式配布元とSHA-256を確認後、7zのプロパティで「ブロックの解除」を選択してから新規フォルダーに展開してください。既に展開済みの場合は、信頼できる配布物に限り `Get-ChildItem -LiteralPath 'D:\Program Files\RumbleJapanese' -Recurse -File | Unblock-File` をPowerShellで実行できます（パスは実際の配置先に変更）。アプリは自動解除しません。
 2. `RumbleJapanese\RumbleJapanese.exe` を実行します。
 3. **Rumble-2-Flash** はモデル選択欄の「Rumble-2-Flashモデルをダウンロード（約1.03GB）」を押して `%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash` へ取得します。ダウンロード完了後に認識開始ボタンが有効になり、推論時はローカルファイルのみを使います。取得失敗時はボタンから再試行できます。既存の完全な同梱モデルや対応するキャッシュも利用します。**Haas** や **Inworld Voice Isolator** は画面上で選択時に表示されるダウンロードボタンから `%LOCALAPPDATA%\RumbleJapanese\models` へ取得できます。
 
