@@ -168,8 +168,12 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-ChildItem velopack_assets -Filter '*-Setup.exe' | Select-Object -First 1
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList '--silent' -PassThru
           $watch = [Diagnostics.Stopwatch]::StartNew()
+          Write-Host "Before Start-Process: setup=$($setup.Name) bytes=$($setup.Length) session=$([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+          # Preserve the normal Windows shell launch and MOTW security checks.
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '--silent' -PassThru
+          Write-Host "After Start-Process: PID=$($p.Id) elapsed=$($watch.Elapsed.TotalSeconds)s"
+          if (-not $p) { throw 'Installer launch returned no process' }
           while (-not $p.WaitForExit(15000)) {
             $p.Refresh()
             Write-Host "Installer PID=$($p.Id) elapsed=$($watch.Elapsed.TotalSeconds)s CPU=$($p.TotalProcessorTime) free=$((Get-PSDrive C).Free)"
@@ -217,7 +221,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force installer_diagnostics | Out-Null
           Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | ConvertTo-Json | Set-Content installer_diagnostics/disk.json
-          Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'RumbleJapanese|Velopack|Update|Setup' } | Select-Object Id,ProcessName,CPU,StartTime | ConvertTo-Json | Set-Content installer_diagnostics/processes.json
+          $processes = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'RumbleJapanese|Velopack|Update|Setup|smartscreen|consent' } | Select-Object Id,ProcessName,CPU,StartTime)
+          ConvertTo-Json -InputObject $processes | Set-Content installer_diagnostics/processes.json
           foreach ($name in @('portable-lifecycle.json','installed-runtime.json','installed-lifecycle.json')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path installer_diagnostics }
