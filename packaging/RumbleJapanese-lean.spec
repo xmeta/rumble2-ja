@@ -57,6 +57,7 @@ a = Analysis(
         + collect_data_files("silero_vad")
         + web_datas + haas_datas + ort_datas,
     hiddenimports=[
+        "velopack",
         "pythonnet",
         "uvicorn.protocols.websockets.websockets_impl",
     ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports + haas_hiddenimports + ort_hiddenimports,

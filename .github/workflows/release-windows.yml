@@ -122,7 +122,7 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install `
             fastapi "uvicorn[standard]" websockets python-multipart `
             numpy scipy pydantic transformers==5.25.0 kernels==0.19.1 safetensors sentencepiece `
-            huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx `
+            huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx velopack==1.2.161 `
             silero-vad==6.2.1 sherpa-onnx==2.0.1 onnxruntime==1.24.3 inworld-voice-isolation==1.0.0
 
       - name: Download FFmpeg (LGPL win64)

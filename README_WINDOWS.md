@@ -342,3 +342,16 @@ v0.1.2 の配布EXEでは、Transformers 5.25.0 が依存する `kernels` の `p
 - **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag`、`bundle_models`、`bundle_clear`、`draft` を指定可能）。対象タグは事前にGitHubに存在する必要があります。ワークフローは `main` などから起動でき、指定されたタグのソースコードをチェックアウトしてビルドします。タグとビルド対象コミットが一致しない場合はビルド前に停止します。
 - **権限**: Release作成は既存タグを `gh release create --verify-tag` で使用するため、Actions内で新しいタグを作成する必要はありません。タグの作成とpushは権限のある開発者が行います。
 - **公開失敗時の回収**: リリース公開前にアーカイブと `SHA256SUMS.txt` を Actions の成果物として7日間保存します。保存に成功していれば、Release API が403などで失敗した場合も該当実行の Artifacts から回収し、対象コミットとチェックサムを確認してから、公開権限のある利用者がリリースに登録できます。成果物の保存だけが失敗した場合も Release 公開は試行します。Actions の権限を一律に引き上げる必要はありません。
+
+### Velopack インストーラー（開発中）
+
+Issue #11 の実験用PR CIは、CPU/CUDAの凍結版とポータブル版の起動を確認し、Velopack 1.2.161 の Setup.exe と更新パッケージを生成します。2 GiB制限とダウンロード元の印（MOTW）の付与・読み戻しを確認しますが、ホスト型CIでは Setup.exe を起動しません。PR CIの成功はインストール成功・公開承認を意味しません。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に `.venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。
+
+**Velopackを公開する前の実機確認（必須）**
+
+1. PowerShell 7を使用します。公開対象の各バリアントについて、署名済み Setup.exe と最終の配布候補から確定したアプリ一式を用意します。承認済みリリース記録に、Setup・最終パッケージ・ランタイム台帳のSHA-256、署名証明書の拇印、対象コミット・版・CPU/CUDA種別をまとめます。既存アプリのないクリーンな対話可能Windowsを使い、SmartScreenなど既定の保護を有効にしたまま、配布時と同じダウンロード経路でMOTWの付いたファイルを取得します。
+2. インストール前に、**最終配布候補のアプリ本体**から `./packaging/write_velopack_payload_inventory.ps1 -AppPath <候補フォルダ> -Variant <cpu|cu128> -Commit <完全SHA> -Version <x.y.z> -Output <新規JSON>` でランタイム台帳を作ります。対象はルートの実行関連ファイルと `_internal` 全体です。Velopackが別の位置に生成するメタデータや更新器は、このランタイム台帳の対象外です。台帳はインストール先から作らず、出力SHA-256を候補記録に固定します。
+3. `./packaging/verify_velopack_installed.ps1 -SetupPath <Setup.exe> -ExpectedSha256 <SHA256> -ExpectedSignerThumbprint <拇印> -PayloadInventory <候補JSON> -ExpectedPayloadInventorySha256 <台帳のSHA256> -ExpectedVariant <cpu|cu128> -PreflightOnly` で署名・MOTW・候補記録を確認後、通常のWindowsシェルでインストールします。保護にブロックされた場合は失敗です。保護を無効にしません。
+4. 同じWindowsユーザーで `-PreflightOnly` を外します。依存DLLを含むランタイム台帳、CLR DLLのMOTW、凍結ASR/GUI、PyTorchのCPU/CUDAビルド種別、SDKライフサイクルを照合します。通常起動の目視結果と検証出力を記録します。これは実機の文字起こしやCUDA推論の合格ではありません。署名・インストール・照合が未実施または失敗なら公開は保留です。
+
+CUDA分離方針（Issue #11）：実験CIでCPU版とCUDA版の同一アプリを別々に生成し、容量はCI、インストール互換性は公開前の実機でそれぞれ比較します。CPU版はGPU実行環境の取得前にも動作するベース候補です。GPUランタイムの取得・切替は未実装であり、既存CUDAポータブル版は維持します。

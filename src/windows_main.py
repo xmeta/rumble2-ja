@@ -69,6 +69,8 @@ def verify_runtime(report_path: Path) -> int:
     """Headless smoke check of the frozen ASR imports; no weights or GUI needed."""
     report = {"ok": False, "frozen": bool(getattr(sys, "frozen", False))}
     try:
+        import velopack
+        assert velopack.App is not None
         import torch
         import transformers
         from transformers import AutoProcessor, AutoModelForMultimodalLM
@@ -91,7 +93,8 @@ def verify_runtime(report_path: Path) -> int:
         verify_gui_runtime()
         report["windows_gui_runtime"] = True
         report.update(ok=True, transformers=transformers.__version__, torch=torch.__version__,
-                      onnxruntime=onnxruntime.__version__, haas_v15_runtime=True)
+                      onnxruntime=onnxruntime.__version__, haas_v15_runtime=True,
+                      torch_cuda_version=torch.version.cuda)
     except Exception:
         report["error"] = traceback.format_exc()
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -149,8 +152,41 @@ def main() -> None:
                    + "\n\n" + str(sys.exc_info()[1]) + "\n\n" + details[-750:])
         raise
 
+def initialize_velopack() -> None:
+    """Initialize installed Velopack lifecycle before starting the app server.
+
+    Portable builds also pass through the SDK's non-installed path. Errors must
+    use the same diagnostic handler as the normal GUI startup.
+    """
+    if getattr(sys, "frozen", False):
+        import velopack
+        velopack.App().set_auto_apply_on_startup(False).run()
+
+
+def run_application(*, smoke_report: Path | None = None) -> None:
+    multiprocessing.freeze_support()
+    try:
+        initialize_velopack()
+    except Exception:
+        details = traceback.format_exc()
+        log_dir = Path(os.getenv("LOCALAPPDATA", str(HOME))) / "RumbleJapanese"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "last-error.log").write_text(details, encoding="utf-8")
+        show_error("アプリの起動処理に失敗しました。\n\nログ: " + str(log_dir / "last-error.log")
+                   + "\n\n" + details[-750:])
+        raise
+    if smoke_report is not None:
+        verify_gui_runtime()
+        smoke_report.write_text(json.dumps({"ok": True, "frozen": bool(getattr(sys, "frozen", False))}), encoding="utf-8")
+        return
+    main()
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
         multiprocessing.freeze_support()
         raise SystemExit(verify_runtime(Path(sys.argv[2])))
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-lifecycle":
+        run_application(smoke_report=Path(sys.argv[2]))
+    else:
+        run_application()
