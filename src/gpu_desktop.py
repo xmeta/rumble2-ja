@@ -43,8 +43,11 @@ Write-Output "RUMBLE_GPU_PROCESS=$($p.Id):$($p.StartTime.ToFileTimeUtc())"
 _ACTIVE = """
 $ErrorActionPreference='Stop'
 $parts=$env:RUMBLE_GPU_PROCESS.Split(':')
-$p=Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
-if($p -and $p.StartTime.ToFileTimeUtc() -eq [long]$parts[1]) { Write-Output 'RUMBLE_GPU_ACTIVE' }
+try { $p=[System.Diagnostics.Process]::GetProcessById([int]$parts[0]) }
+catch [System.ArgumentException] { Write-Output 'RUMBLE_GPU_EXITED'; exit 0 }
+if($p.HasExited){ Write-Output 'RUMBLE_GPU_EXITED'; exit 0 }
+if($p.StartTime.ToFileTimeUtc() -eq [long]$parts[1]) { Write-Output 'RUMBLE_GPU_ACTIVE' }
+else { Write-Output 'RUMBLE_GPU_UNKNOWN' }
 """
 
 def _windows_message(message, *, confirm=False):
@@ -213,22 +216,24 @@ class GpuDesktop:
             return
         try:
             self.cancelled.clear()
-            if self.launch_unknown:
-                self.notify("前回の起動結果が不明です。CUDA版が開いていないか確認してください。")
-                return
             if self.child is not None:
                 exe, token = self.child
                 try:
-                    if "RUMBLE_GPU_ACTIVE" in _powershell(
-                        _ACTIVE, exe, self.certificate, timeout=10, process_token=token
-                    ):
+                    state = _powershell(_ACTIVE, exe, self.certificate, timeout=10, process_token=token).strip()
+                    if state == "RUMBLE_GPU_ACTIVE":
                         self.notify("CUDA版はすでに実行中です。")
                         return
+                    if state != "RUMBLE_GPU_EXITED":
+                        raise RuntimeError("Unknown GPU process state")
                 except (OSError, RuntimeError, subprocess.TimeoutExpired):
                     self.notify("CUDA版の終了を確認できません。CPU版はそのまま使えます。")
                     return
                 self.child = None
                 self.launched = False
+                self.launch_unknown = False
+            if self.launch_unknown:
+                self.notify("前回の起動結果が不明です。CUDA版が開いていないか確認してください。")
+                return
             if self.busy():
                 self.notify("録音・文字起こしが終わってからCUDA版を起動してください。")
                 return

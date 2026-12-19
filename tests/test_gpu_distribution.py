@@ -401,7 +401,8 @@ def test_gpu_ready_rejects_other_pid_nonce_and_timeout(tmp_path):
     assert receipt.exists()
 
 
-def test_started_process_without_ready_blocks_duplicate_and_keeps_cpu(bundle, tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["RUMBLE_GPU_ACTIVE", "RUMBLE_GPU_UNKNOWN", "", "RUMBLE_GPU_EXITED"])
+def test_started_process_without_ready_blocks_duplicate_and_keeps_cpu(bundle, tmp_path, monkeypatch, state):
     manifest, cache, _, _ = bundle
     folder = tmp_path / ("run-" + "c" * 16)
     folder.mkdir()
@@ -410,19 +411,28 @@ def test_started_process_without_ready_blocks_duplicate_and_keeps_cpu(bundle, tm
     calls = []
     notices = []
 
-    def native_launch(*_args, **_kwargs):
+    def native_launch(script, *args, **kwargs):
+        if script == gpu_desktop._ACTIVE:
+            assert kwargs["process_token"] == "1234:4567"
+            calls.append("check")
+            return state
+        assert script == gpu_desktop._LAUNCH
         calls.append("launch")
         return "RUMBLE_GPU_PROCESS=1234:4567\n"
 
     monkeypatch.setattr(gpu_desktop, "_powershell", native_launch)
     monkeypatch.setattr(gpu_desktop, "install_gpu_runtime", lambda *a, **k: exe)
-    monkeypatch.setattr(gpu_desktop, "wait_for_gpu_window", lambda *a, **k: False)
+    monkeypatch.setattr(gpu_desktop, "wait_for_gpu_window", lambda *a, **k: calls.count("launch") > 1)
     desktop = gpu_desktop.GpuDesktop((manifest, CERT), cache, lambda: False,
                                      notify=lambda text, confirm=False: (notices.append(text), 6)[-1])
     desktop.start()
     assert "画面表示を確認できません" in notices[-1] and not desktop.launched
     desktop.start()
-    assert calls == ["launch"] and desktop.launch_unknown
+    if state == "RUMBLE_GPU_EXITED":
+        assert calls == ["launch", "check", "launch"]
+        assert desktop.launched and not desktop.launch_unknown
+    else:
+        assert calls == ["launch", "check"] and desktop.launch_unknown
     assert exe.read_bytes() == EXE
 
 
@@ -441,3 +451,21 @@ def test_build_pin_rejects_bad_identity_before_generating_module(bundle, tmp_pat
     with pytest.raises(ValueError, match="CPU build"):
         stage_gpu_build_inputs(manifest, wrong_commit, "b" * 40, CERT)
     assert not (wrong_commit / (PIN_MODULE + ".py")).exists()
+
+
+def test_unknown_launch_without_process_receipt_stays_blocked(bundle, tmp_path, monkeypatch):
+    manifest, cache, _, _ = bundle
+    exe = tmp_path / gpu.EXE
+    calls = []
+
+    def native_launch(script, *args, **kwargs):
+        calls.append(script)
+        return ""
+
+    monkeypatch.setattr(gpu_desktop, "_powershell", native_launch)
+    monkeypatch.setattr(gpu_desktop, "install_gpu_runtime", lambda *a, **k: exe)
+    desktop = gpu_desktop.GpuDesktop((manifest, CERT), cache, lambda: False, notify=lambda *a, **k: 6)
+    desktop.start()
+    desktop.start()
+    assert calls == [gpu_desktop._LAUNCH]
+    assert desktop.child is None and desktop.launch_unknown and not desktop.launched
