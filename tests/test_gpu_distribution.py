@@ -174,3 +174,25 @@ def test_native_launch_keeps_cpu_and_avoids_duplicate_gpu_window(bundle, tmp_pat
     desktop.start()
     assert operations == ["install", "launch"]
     assert desktop.launched and exe.read_bytes() == EXE and not cache.exists()
+
+
+def test_second_installer_is_rejected_on_same_cache(bundle):
+    _, cache, calls, _ = bundle
+    cache.mkdir()
+    with gpu._exclusive(cache):
+        with pytest.raises(RuntimeError, match="Another GPU installation"):
+            with gpu._exclusive(cache):
+                pytest.fail("second installer must not enter")
+    with gpu._exclusive(cache):
+        pass
+    assert not calls
+
+
+def test_corrupt_download_does_not_publish_or_call_gpu(bundle, monkeypatch):
+    manifest, cache, _, _ = bundle
+    monkeypatch.setattr(gpu, "_download", lambda _url: io.BytesIO(b"unexpected"))
+    with pytest.raises(ValueError, match="integrity"):
+        gpu.install_gpu_runtime(manifest, cache, lambda _: pytest.fail("unexpected probe"))
+    assert not list(cache.rglob("run-*"))
+    assert not list(cache.rglob("download-*"))
+    assert not list(cache.rglob("*.zip.*"))
