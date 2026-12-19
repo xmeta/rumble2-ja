@@ -75,4 +75,7 @@ pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RumbleJapanese-HaasOnnx",
           console=False, upx=False)
 output_name = "RumbleJapanese-HaasOnnx-InstallerPayload" if with_velopack else "RumbleJapanese-HaasOnnx"
-coll = COLLECT(exe, a.binaries, a.datas, name=output_name, upx=False)
+is_windows_system_ucrt = run_path(str(root / "packaging" / "audit_haas_onnx_bundle.py"))["is_windows_system_ucrt"]
+# HaasLite requires Windows 11, so its UCRT is supplied by the OS.
+binaries = [item for item in a.binaries if not is_windows_system_ucrt(item[0])]
+coll = COLLECT(exe, binaries, a.datas, name=output_name, upx=False)

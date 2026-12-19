@@ -85,6 +85,49 @@ class CandidateContractTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ProxyTools BSD notice"):
                 audit.audit(bundle, with_velopack=True)
 
+    def test_only_system_ucrt_names_are_excluded(self):
+        for name in ("UCRTBASE.DLL", r"nested\API-MS-Win-CRT-runtime-L1-1-0.DLL",
+                     "_internal/extra/api-ms-win-crt-math-l1-1-0.dll"):
+            with self.subTest(name=name):
+                self.assertTrue(audit.is_windows_system_ucrt(name))
+                self.assertTrue(audit.forbidden(name))
+        for name in ("vcruntime140.dll", "msvcp140.dll", "api-ms-win-core-file-l1-2-0.dll",
+                     "ucrtbased.dll", "extra-ucrtbase.dll", "api-ms-win-crt-runtime.dll.txt",
+                     "_internal/ucrtbase.dll/archive.txt"):
+            with self.subTest(name=name):
+                self.assertFalse(audit.is_windows_system_ucrt(name))
+                self.assertFalse(audit.forbidden(name))
+
+    def test_system_ucrt_is_rejected_as_disk_data_or_embedded_entry(self):
+        class Archive:
+            toc = {"PYZ.pyz": (None, "z")}
+
+            def __init__(self, _):
+                pass
+
+            def open_embedded_archive(self, _):
+                return SimpleNamespace(toc={
+                    name: () for name in ("app", "haas_onnx_probe", "onnxruntime", "ondevice.onnx.run")
+                })
+
+        with TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"PyInstaller.archive.readers": SimpleNamespace(CArchiveReader=Archive)}
+        ), patch.object(audit, "check_proxy_notice"), patch.object(audit, "check_runtime_notices"):
+            bundle = Path(tmp)
+            for name in ("RumbleJapanese-HaasOnnx.exe", "ffmpeg.exe", "FFMPEG_LICENSE.txt",
+                         "onnxruntime_pybind11_state.pyd", "vcruntime140.dll", "msvcp140.dll"):
+                (bundle / name).touch()
+            self.assertEqual(audit.audit(bundle), (6, 4))
+            data = bundle / "_internal/nested/UCRTBASE.DLL"
+            data.parent.mkdir(parents=True)
+            data.touch()
+            with self.assertRaisesRegex(ValueError, r"Unexpected bundled runtime entries: .*UCRTBASE"):
+                audit.audit(bundle)
+            data.unlink()
+            Archive.toc[r"extra\API-MS-WIN-CRT-runtime-l1-1-0.dll"] = (None, "b")
+            with self.assertRaisesRegex(ValueError, r"Unexpected bundled runtime entries: .*API-MS-WIN-CRT"):
+                audit.audit(bundle)
+
     def test_notice_audit_refuses_oversize_and_reparse_paths(self):
         from stat import S_IFDIR
         with TemporaryDirectory() as tmp:

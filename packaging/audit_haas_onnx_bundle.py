@@ -12,12 +12,21 @@ MODULES = frozenset({"torch", "torchaudio", "torchvision", "transformers", "sile
 NATIVE = re.compile(r"(?:lib)?(?:torch|c10|fbgemm|caffe2)[a-z0-9_-]*\.(?:dll|pyd|so)(?:\.[0-9]+)*$", re.I)
 
 
+def is_windows_system_ucrt(name: str) -> bool:
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    return leaf == "ucrtbase.dll" or (
+        leaf.startswith("api-ms-win-crt-") and leaf.endswith(".dll")
+    )
+
+
 def forbidden(name: str, *, module=False) -> bool:
     if module:
         return name.split(".", 1)[0].casefold() in MODULES
     parts = name.replace("\\", "/").casefold().split("/")
-    return any(part in MODULES or part.startswith(("torch-", "torchaudio-", "transformers-"))
-               for part in parts) or bool(NATIVE.fullmatch(parts[-1]))
+    return (is_windows_system_ucrt(name)
+            or any(part in MODULES or part.startswith(("torch-", "torchaudio-", "transformers-"))
+                   for part in parts)
+            or bool(NATIVE.fullmatch(parts[-1])))
 
 
 def check_proxy_notice(bundle: Path) -> None:
@@ -73,7 +82,7 @@ def audit(bundle: Path, *, with_velopack: bool = False) -> tuple[int, int]:
     if with_velopack != ("velopack" in modules):
         raise ValueError("Candidate Velopack runtime does not match the selected package type")
     if bad:
-        raise ValueError("Unexpected heavy runtime entries: " + ", ".join(bad[:20]))
+        raise ValueError("Unexpected bundled runtime entries: " + ", ".join(bad[:20]))
     for module in ("app", "haas_onnx_probe", "onnxruntime", "ondevice.onnx.run"):
         if module not in modules:
             raise ValueError("Candidate is missing bundled module: " + module)
