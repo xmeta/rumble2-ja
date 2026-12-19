@@ -69,6 +69,8 @@ def verify_runtime(report_path: Path) -> int:
     """Headless smoke check of the frozen ASR imports; no weights or GUI needed."""
     report = {"ok": False, "frozen": bool(getattr(sys, "frozen", False))}
     try:
+        import velopack
+        assert velopack.App is not None
         import torch
         import transformers
         from transformers import AutoProcessor, AutoModelForMultimodalLM
@@ -153,4 +155,8 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
         multiprocessing.freeze_support()
         raise SystemExit(verify_runtime(Path(sys.argv[2])))
+    multiprocessing.freeze_support()
+    if getattr(sys, "frozen", False):
+        import velopack
+        velopack.App().set_auto_apply_on_startup(False).run()
     main()

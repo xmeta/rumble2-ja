@@ -342,3 +342,7 @@ v0.1.2 の配布EXEでは、Transformers 5.25.0 が依存する `kernels` の `p
 - **手動実行**: GitHub Actions の `Release Windows App` から `Run workflow` を実行（`tag`、`bundle_models`、`bundle_clear`、`draft` を指定可能）。対象タグは事前にGitHubに存在する必要があります。ワークフローは `main` などから起動でき、指定されたタグのソースコードをチェックアウトしてビルドします。タグとビルド対象コミットが一致しない場合はビルド前に停止します。
 - **権限**: Release作成は既存タグを `gh release create --verify-tag` で使用するため、Actions内で新しいタグを作成する必要はありません。タグの作成とpushは権限のある開発者が行います。
 - **公開失敗時の回収**: リリース公開前にアーカイブと `SHA256SUMS.txt` を Actions の成果物として7日間保存します。保存に成功していれば、Release API が403などで失敗した場合も該当実行の Artifacts から回収し、対象コミットとチェックサムを確認してから、公開権限のある利用者がリリースに登録できます。成果物の保存だけが失敗した場合も Release 公開は試行します。Actions の権限を一律に引き上げる必要はありません。
+
+### Velopack インストーラー（開発中）
+
+Issue #11 の実験用CIは Velopack 1.2.161 の Setup.exe と更新パッケージを生成し、2 GiB制限およびMOTW付きインストール後のCLR読み込みを検証します。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に ` .venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。

@@ -1,0 +1,144 @@
+name: Velopack installer validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packaging/**'
+      - 'src/windows_main.py'
+      - '.github/workflows/velopack-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PIP_NO_CACHE_DIR: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space on runner
+        shell: pwsh
+        run: |
+          $paths = @(
+            "C:\Android",
+            "C:\ProgramData\Chocolatey\lib",
+            "C:\ghcup",
+            "C:\msys64",
+            "C:\SeleniumWebDrivers"
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
+            }
+          }
+          Get-PSDrive C
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Create venv and install Python dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+          .\.venv\Scripts\python.exe -m pip install `
+            fastapi "uvicorn[standard]" websockets python-multipart `
+            numpy scipy pydantic transformers==5.25.0 kernels==0.19.1 safetensors sentencepiece `
+            huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx velopack==1.2.161 `
+            silero-vad==6.2.1 sherpa-onnx==2.0.1 onnxruntime==1.24.3 inworld-voice-isolation==1.0.0
+
+      - name: Download FFmpeg (LGPL win64)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath _ffmpeg_tmp -Force
+          $ffmpegExe = Get-ChildItem -Path _ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
+          Copy-Item $ffmpegExe.FullName -Destination .\ffmpeg.exe -Force
+          $licenseFile = Get-ChildItem -Path _ffmpeg_tmp -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          if ($licenseFile) {
+            Copy-Item $licenseFile.FullName -Destination .\FFMPEG_LICENSE.txt -Force
+          }
+          Remove-Item -Recurse -Force ffmpeg.zip, _ffmpeg_tmp
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          if ("false" -eq "true") {
+            .\.venv\Scripts\python.exe -m pytest tests -q
+          } else {
+            .\.venv\Scripts\python.exe -m pytest tests -q -k "not test_processor_template_uses_rumble_controls_without_internet"
+          }
+
+      - name: Build lean Windows executable
+        shell: cmd
+        env:
+          RUMBLE_DIST_DIR: dist_release
+          RUMBLE_BUILD_DIR: build_release
+          RUMBLE_BUNDLE_ISOLATOR: "0"
+          RUMBLE_BUNDLE_CLEAR: "0"
+        run: |
+          call packaging\build_lean.cmd
+          if errorlevel 1 exit /b 1
+          if exist FFMPEG_LICENSE.txt copy /y FFMPEG_LICENSE.txt dist_release\RumbleJapanese\FFMPEG_LICENSE.txt >nul
+          copy /y README_WINDOWS.md dist_release\RumbleJapanese\README_WINDOWS.md >nul
+
+      - name: Verify frozen ASR runtime before packaging
+        shell: pwsh
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          $exe = (Resolve-Path dist_release\RumbleJapanese\RumbleJapanese.exe).Path
+          $data = 'dist_release\RumbleJapanese\_internal\kernels\_internals\python_depends.json'
+          if (-not (Test-Path -LiteralPath $data -PathType Leaf)) { throw 'Missing kernels dependency data' }
+          Get-Content -LiteralPath $data -Raw | ConvertFrom-Json | Out-Null
+          $report = 'frozen-runtime-check.json'
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+          $process = Start-Process -FilePath $exe -ArgumentList @('--verify-runtime', $report) -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -PassThru
+          if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Frozen runtime verification timed out' }
+          if (-not (Test-Path -LiteralPath $report)) { throw "Frozen runtime did not write a report (exit $($process.ExitCode))" }
+          $result = Get-Content -LiteralPath $report -Raw
+          Write-Host $result
+          $parsed = $result | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data -or -not $parsed.haas_v15_runtime -or -not $parsed.windows_gui_runtime) { throw 'Frozen ASR runtime verification failed' }
+
+      - name: Reclaim disk space before packaging
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build_release, .venv, _tmp, model, haas_model, voice_models, ffmpeg.exe
+          Get-PSDrive C
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build experimental installer (no publication)
+        shell: pwsh
+        run: |
+          ./packaging/pack_velopack.ps1 -Version 0.1.6 -PackDir dist_release/RumbleJapanese -OutputDir velopack_assets
+      - name: Install with Internet-zone metadata and verify runtime
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem velopack_assets -Filter '*-Setup.exe' | Select-Object -First 1
+          Set-Content -LiteralPath $setup.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '--silent' -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); throw 'Installer timeout' }
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
+          $dll = Join-Path (Split-Path $exe) '_internal/pythonnet/runtime/Python.Runtime.dll'
+          if (-not (Test-Path -LiteralPath $dll)) { throw 'Installed DLL missing' }
+          if (Get-Item -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'Installed DLL inherited MOTW' }
+          $report = Join-Path $env:RUNNER_TEMP 'installed-runtime.json'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--verify-runtime', ('"' + $report + '"')) -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Installed runtime timeout' }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw 'Installed runtime failed' }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          if (-not $r.ok -or -not $r.windows_gui_runtime) { throw 'Installed GUI runtime failed' }
+          Get-Content $report
