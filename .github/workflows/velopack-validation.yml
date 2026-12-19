@@ -100,6 +100,11 @@ jobs:
             .\.venv\Scripts\python.exe -m pytest tests -q -k "not test_processor_template_uses_rumble_controls_without_internet"
           }
 
+      - name: Run CPU candidate record synthetic checks
+        if: matrix.runtime == 'cpu'
+        shell: pwsh
+        run: ./tests/integration/test_cpu_candidate_record.ps1
+
       - name: Build lean Windows executable
         shell: cmd
         env:
