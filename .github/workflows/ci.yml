@@ -50,6 +50,7 @@ jobs:
           node --check static/clear-integration.js
           node --check static/mic-worklet.js
           node --check static/sw.js
+          node --test tests/test_job_recovery.cjs
 
       - name: Run unit tests
         run: |

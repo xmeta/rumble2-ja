@@ -139,7 +139,8 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
   <div class="draft-head"><span id="liveCommittedLabel">確定済み 0 区間</span><span id="liveDraftLabel">暫定結果なし</span></div><div class="asr-help" id="liveAgreementLabel">安定した文頭の判定を待っています</div>
   <div class="draft-preview" id="liveDraftPreview" aria-live="polite">次の発話を待っています</div>
 </div>
-<div class="actions"><button id="copy" class="btn" type="button" disabled>テキストをコピー</button><button id="download" class="btn" type="button" disabled>TXTを保存</button><button id="cancel" class="btn quiet" type="button" disabled>処理を中止</button></div>
+<div id="resultSource" aria-live="polite"></div>
+<div class="actions"><button id="copy" class="btn" type="button" disabled>テキストをコピー</button><button id="download" class="btn" type="button" disabled>TXTを保存</button><button id="recheckJob" class="btn quiet" type="button" hidden>処理状況を再確認</button><button id="cancel" class="btn quiet" type="button" disabled>処理を中止</button></div>
 <p id="error" role="alert"></p>
 <div class="note">ライブ文字起こしではSilero VADの区間ごとに表示を更新し、後続音声を含めて直近の暫定結果を修正します。直近12秒または5区間を超えた部分と録音終了時の結果は確定し、以後変更しません。推論負荷により表示が遅れる場合があります。話者分離・正確なタイムスタンプは非対応です。</div>
 </section>
