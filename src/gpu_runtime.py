@@ -38,3 +38,51 @@ def verify_parts(directory: Path, parts: list[dict]) -> None:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if digest != part["sha256"]:
             raise ValueError(f"Runtime digest mismatch: {path.name}")
+
+
+def download_parts(directory: Path, parts: list[dict], base_url: str) -> None:
+    """Stage verified parts from an explicitly trusted HTTPS release URL.
+
+    Caller must authenticate the manifest independently before invoking this.
+    Existing verified files are reused; incomplete downloads never become parts.
+    """
+    import os
+    import tempfile
+    from urllib.parse import urlsplit
+    from urllib.request import urlopen
+
+    validate_parts(parts)
+    url = urlsplit(base_url)
+    if (url.scheme != "https" or not url.hostname or url.username or url.password
+            or url.query or url.fragment):
+        raise ValueError("Expected trusted HTTPS release base URL")
+    directory.mkdir(parents=True, exist_ok=True)
+    for part in parts:
+        target = directory / part["name"]
+        try:
+            verify_parts(directory, parts[:parts.index(part)+1])
+            continue
+        except ValueError:
+            pass
+        digest = hashlib.sha256()
+        size = 0
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+                temp = Path(stream.name)
+                with urlopen(base_url.rstrip("/") + "/" + part["name"], timeout=30) as response:
+                    if urlsplit(response.geturl()).scheme != "https":
+                        raise ValueError("Insecure download redirect")
+                    while chunk := response.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > part["size"]:
+                            raise ValueError("Runtime download exceeds expected size")
+                        digest.update(chunk)
+                        stream.write(chunk)
+            if size != part["size"] or digest.hexdigest() != part["sha256"]:
+                raise ValueError("Runtime download integrity mismatch")
+            os.replace(temp, target)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+    verify_parts(directory, parts)

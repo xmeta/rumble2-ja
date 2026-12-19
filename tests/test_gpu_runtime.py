@@ -40,3 +40,44 @@ def test_same_size_corruption(tmp_path):
 def test_missing(tmp_path):
     with pytest.raises(ValueError):
         verify_parts(tmp_path, [part()])
+
+
+def test_download_verified_and_reuse(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+    from gpu_runtime import download_parts
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return "https://example.org/part"
+
+    calls = []
+    def fetch(url, timeout):
+        calls.append(url)
+        return Response(b"runtime")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fetch)
+    download_parts(tmp_path, [part()], "https://example.org/release")
+    download_parts(tmp_path, [part()], "https://example.org/release")
+    assert len(calls) == 1
+
+
+def test_download_corruption_not_admitted(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+    from gpu_runtime import download_parts
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return "https://example.org/part"
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Response(b"corrupt"))
+    with pytest.raises(ValueError, match="integrity mismatch"):
+        download_parts(tmp_path, [part()], "https://example.org/release")
+    assert not list(tmp_path.iterdir())
+
+
+def test_download_rejects_http(tmp_path):
+    from gpu_runtime import download_parts
+    with pytest.raises(ValueError, match="HTTPS"):
+        download_parts(tmp_path, [part()], "http://example.org")
