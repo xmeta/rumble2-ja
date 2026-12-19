@@ -7,9 +7,7 @@ as a safe rollback until this build passes the complete end-to-end checks.
 
 PyInstaller docs: https://pyinstaller.org/en/stable/spec-files.html
 """
-import hashlib
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -62,36 +60,23 @@ if gpu_manifest_input:
     if torch.version.cuda is not None:
         raise RuntimeError("Only the CPU build may carry GPU distribution metadata")
     thumbprint = os.getenv("RUMBLE_GPU_SIGNER_THUMBPRINT", "")
-    if not re.fullmatch(r"[A-Fa-f0-9]{40}", thumbprint):
-        raise RuntimeError("The approved GPU publisher thumbprint is required")
     commit = subprocess.check_output(
         ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True
     ).strip()
-    sys.path.insert(0, str(REPO_ROOT / "src"))
+    sys.path[:0] = [str(REPO_ROOT / "packaging"), str(REPO_ROOT / "src")]
     try:
-        from gpu_distribution import load_bundled_manifest
-        # Validate the exact bytes that will be bundled.
+        from gpu_build_inputs import stage_gpu_build_inputs
         gpu_metadata_dir = tempfile.TemporaryDirectory(prefix="rumble-gpu-metadata-")
-        gpu_metadata = Path(gpu_metadata_dir.name)
-        with Path(gpu_manifest_input).open("rb") as source:
-            raw = source.read(65537)
-        manifest = gpu_metadata / "gpu-runtime.json"
-        manifest.write_bytes(raw)
-        load_bundled_manifest(manifest, commit)
-        pin_module = gpu_metadata / "_rumble_gpu_release_pin.py"
-        manifest_sha256 = hashlib.sha256(raw).hexdigest()
-        pin_module.write_text(
-            f"COMMIT = {commit!r}\nMANIFEST_SHA256 = {manifest_sha256!r}\n"
-            f"SIGNER_THUMBPRINT = {thumbprint!r}\n",
-            encoding="utf-8",
+        gpu_inputs = stage_gpu_build_inputs(
+            Path(gpu_manifest_input), Path(gpu_metadata_dir.name), commit, thumbprint
         )
-        # Python module -> PYZ in the executable; JSON -> separately stored
-        # data whose digest is anchored by the signed CPU executable.
-        gpu_pathex = [str(gpu_metadata)]
-        gpu_hidden = ["_rumble_gpu_release_pin"]
-        gpu_datas = [(str(manifest), "gpu_distribution")]
+        # The module is compiled into the signed executable's PYZ. The
+        # untrusted one-dir JSON data is validated against the compiled pin.
+        gpu_pathex = gpu_inputs["pathex"]
+        gpu_hidden = gpu_inputs["hiddenimports"]
+        gpu_datas = gpu_inputs["datas"]
     finally:
-        sys.path.pop(0)
+        del sys.path[:2]
 
 a = Analysis(
     [str(REPO_ROOT / "src" / "windows_main.py")],

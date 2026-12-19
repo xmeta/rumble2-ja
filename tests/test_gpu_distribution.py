@@ -424,3 +424,20 @@ def test_started_process_without_ready_blocks_duplicate_and_keeps_cpu(bundle, tm
     desktop.start()
     assert calls == ["launch"] and desktop.launch_unknown
     assert exe.read_bytes() == EXE
+
+
+def test_build_pin_rejects_bad_identity_before_generating_module(bundle, tmp_path, monkeypatch):
+    _, _, _, manifest = bundle
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    from gpu_build_inputs import PIN_MODULE, stage_gpu_build_inputs
+    wrong_signer = tmp_path / "wrong-signer"
+    wrong_signer.mkdir()
+    with pytest.raises(ValueError, match="thumbprint"):
+        stage_gpu_build_inputs(manifest, wrong_signer, COMMIT, "unsigned")
+    assert not list(wrong_signer.iterdir())
+
+    wrong_commit = tmp_path / "wrong-commit"
+    wrong_commit.mkdir()
+    with pytest.raises(ValueError, match="CPU build"):
+        stage_gpu_build_inputs(manifest, wrong_commit, "b" * 40, CERT)
+    assert not (wrong_commit / (PIN_MODULE + ".py")).exists()
