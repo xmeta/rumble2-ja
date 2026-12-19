@@ -12,17 +12,25 @@ import time
 import traceback
 from pathlib import Path
 
+from paths import app_data_namespace
+
 def app_directory() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
 
 HOME = app_directory()
+
+
+def windows_user_data_dir() -> Path:
+    return Path(os.getenv("LOCALAPPDATA", str(HOME))) / app_data_namespace()
+
+
 os.environ.setdefault("RUMBLE_APP_HOME", str(HOME))
 os.environ.setdefault("RUMBLE_FFMPEG", str(HOME / "ffmpeg.exe") if (HOME / "ffmpeg.exe").exists() else "ffmpeg")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-os.environ.setdefault("HF_HOME", str(Path(os.getenv("LOCALAPPDATA", str(HOME))) / "RumbleJapanese" / "hf_cache"))
+os.environ.setdefault("HF_HOME", str(windows_user_data_dir() / "hf_cache"))
 
 def show_error(message: str) -> None:
     import ctypes
@@ -42,6 +50,20 @@ def blocked_gui_assembly(home: Path) -> Path | None:
     return None
 
 
+def require_private_webview_start(start) -> None:
+    """Reject old or opaque WebView APIs before opening any application window."""
+    from inspect import Parameter, signature
+
+    try:
+        parameters = signature(start).parameters
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("PyWebView start APIを確認できません。対応版が必要です。") from exc
+    keyword_kinds = (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
+    if any(name not in parameters or parameters[name].kind not in keyword_kinds
+           for name in ("private_mode", "menu")):
+        raise RuntimeError("PyWebViewが未対応です。private_modeとmenuに対応する版が必要です。")
+
+
 def verify_gui_runtime() -> None:
     blocked = blocked_gui_assembly(HOME)
     if blocked is not None:
@@ -51,6 +73,9 @@ def verify_gui_runtime() -> None:
             "既存フォルダーの場合は、信頼できる配布物と確認した上でPowerShellのUnblock-Fileを使用してください。\n"
             f"対象: {blocked}"
         )
+    import webview
+
+    require_private_webview_start(getattr(webview, "start", None))
     import clr
     import webview.platforms.winforms
 
@@ -100,6 +125,15 @@ def verify_runtime(report_path: Path) -> int:
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0 if report["ok"] else 1
 
+def local_server_config(uvicorn, app, port: int):
+    # PyInstaller windowed executables have no stdout/stderr. Uvicorn's
+    # default formatter calls isatty(), so leave existing app logging intact
+    # rather than configuring a new console handler in that mode.
+    options = {"log_config": None} if sys.stdout is None or sys.stderr is None else {}
+    return uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False,
+                          log_level="warning", **options)
+
+
 def main() -> None:
     multiprocessing.freeze_support()
     try:
@@ -112,7 +146,7 @@ def main() -> None:
         sock, port = bind_local_socket()
         app.state.allowed_port = port
         url = f"http://127.0.0.1:{port}"
-        config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning")
+        config = local_server_config(uvicorn, app, port)
         server = uvicorn.Server(config)
         server.install_signal_handlers = lambda: None
         task = threading.Thread(target=lambda: server.run(sockets=[sock]), name="rumble-api", daemon=True)
@@ -145,7 +179,8 @@ def main() -> None:
             menu_options = {}
             try:
                 from gpu_desktop import GpuDesktop, bundled_gpu_config
-                gpu_config = bundled_gpu_config(Path(sys._MEIPASS)) if getattr(sys, "frozen", False) else None
+                gpu_config = (bundled_gpu_config(Path(sys._MEIPASS))
+                              if getattr(sys, "frozen", False) and app_data_namespace() == "RumbleJapanese" else None)
                 if gpu_config is not None and os.getenv("LOCALAPPDATA"):
                     from app import jobs, jobs_lock, live_gate
                     from webview.menu import Menu, MenuAction
@@ -179,7 +214,7 @@ def main() -> None:
                 pass
     except Exception:
         details = traceback.format_exc()
-        log_dir = Path(os.getenv("LOCALAPPDATA", str(HOME))) / "RumbleJapanese"
+        log_dir = windows_user_data_dir()
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "last-error.log").write_text(details, encoding="utf-8")
         show_error("アプリの起動に失敗しました。\n\nログ: " + str(log_dir / "last-error.log")
@@ -203,7 +238,7 @@ def run_application(*, smoke_report: Path | None = None) -> None:
         initialize_velopack()
     except Exception:
         details = traceback.format_exc()
-        log_dir = Path(os.getenv("LOCALAPPDATA", str(HOME))) / "RumbleJapanese"
+        log_dir = windows_user_data_dir()
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "last-error.log").write_text(details, encoding="utf-8")
         show_error("アプリの起動処理に失敗しました。\n\nログ: " + str(log_dir / "last-error.log")

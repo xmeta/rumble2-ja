@@ -375,3 +375,132 @@ GitHub Actionsの `CUDA package unit tests` は、少量の合成アーカイブ
 同ワークフローの別ジョブでは、PyInstallerのみを追加してモデルなしの合成実行ファイルを生成します。開発者はPyInstallerを導入した環境で `python tests/integration/gpu_pin_frozen_smoke.py` を実行すると、合成one-dirでピンの実行ファイル内収載・外部JSONの1バイト変更の拒否・ピンなしでGPU設定が無効になることを検証できます。通常のインストーラー検証とは別の軽量確認であり、Windows署名や本番ビルドの合格を意味しません。
 
 **公開前に未確認の項目:** 署名済みのCPU/CUDA候補、配布元とライセンス、Windows 11の既定保護下での取得・起動、NVIDIA実機での音声認識とCPU回帰（#13）を確認してください。CUDAの自己診断はCUDAテンソルの演算とGUIランタイム読み込みまでで、HaasのGPU対応や文字起こし性能の合格を示すものではありません。既存Velopack自動更新の有効化・公開は本変更に含めません。
+
+### 開発者向け：Haas-ja-v1.5 ONNX軽量プロファイルの試作
+
+既存のWindows配布・既定エンジンは変更していません。ソースから起動する際に
+`RUMBLE_PROFILE=haas-onnx` を指定すると、Haas-ja-v1.5によるファイル認識と
+録音後の認識だけを選べます。ライブ認識、ノイズ除去、Rumble、Haas v1.0は
+対象外です。プロファイルを指定しなければ従来どおりです。
+
+`python tests/integration/haas_onnx_profile_smoke.py` は、Torch系のimportを
+拒否した状態で実際のローカルAPI、FFmpeg変換、Haasエンジンの呼出しを確認します。
+モデルは取得せず、ONNX推論は合成バックエンドで置き換えます。これは実モデル・
+音声品質・Windowsパッケージの容量や動作の検証ではありません。既存の凍結specは
+引き続きTorchを収載するため、プロファイルの指定だけで配布物は小さくなりません。
+
+独立したWindows one-dir候補は、既存のCPU/Velopack配布と別名で検証します。
+承認済みのLGPL版 `ffmpeg.exe` と `FFMPEG_LICENSE.txt` があるフォルダーを
+`RUMBLE_HAAS_FFMPEG_DIR` に指定し、既存候補とは別の出力・作業フォルダーを使います。
+
+```powershell
+python -m PyInstaller --distpath dist_haas_onnx --workpath build_haas_onnx packaging/RumbleJapanese-HaasOnnx.spec
+python packaging/audit_haas_onnx_bundle.py dist_haas_onnx/RumbleJapanese-HaasOnnx
+$exe = (Resolve-Path -LiteralPath './dist_haas_onnx/RumbleJapanese-HaasOnnx/RumbleJapanese-HaasOnnx.exe').Path
+$report = Join-Path (Get-Location).Path ("haas-onnx-runtime-" + [Guid]::NewGuid().ToString('N') + ".json")
+if (Test-Path -LiteralPath $report) { throw "Probe report already exists" }
+$p = Start-Process -FilePath $exe -ArgumentList @('--verify-onnx-candidate', ('"' + $report + '"')) -Wait -PassThru
+if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report -PathType Leaf)) { throw "Candidate probe failed" }
+$r = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+if ($r.ok -isnot [bool] -or -not $r.ok -or $r.frozen -ne $true -or
+    $r.profile -cne 'haas-onnx' -or $r.haas_transcriber_import -ne $true -or
+    $r.cpu_identity -ne $true -or $r.gui_import -ne $true) { throw "Candidate probe evidence is incomplete" }
+```
+
+台帳検査は外部ファイルと実行ファイル内のPYZを読み、Torch等の非対応依存を
+検出します。起動プローブはGUIランタイムとHaas推論モジュールの読み込み、および実際のONNX Runtime CPUでの
+小さな合成モデルを確認します。実Haasモデル、画面表示、実音声、Setup包装・署名、
+サイズ削減率はいずれも別の検証です。この実験候補は既定配布や自動更新に含めません。
+
+#### 互換WebViewの隔離準備と配布の分離
+
+Haas候補では、既存のWindows CPUビルド環境（Python 3.13、CPU PyTorchを選ぶ
+通常検証用venv、PyInstaller、ONNX Runtime、WinForms/WebView2、FFmpeg）を
+**読み取り専用**で再利用できます。PyWebViewだけを暗黙に更新せず、検証済み
+バージョンを別の空のオーバーレイに置きます。PyWebView 3.4のように
+`private_mode` / `menu` がない版では、起動前に明示エラーとなります。
+プライバシーモードを無効化する回避策は用意しません。
+
+- [PyWebView 6.2.1](https://pypi.org/project/pywebview/6.2.1/#files) と
+  [Bottle 0.13.4](https://pypi.org/project/bottle/0.13.4/#files) の公式wheelを
+  ローカルwheelhouseへ用意し、`packaging/haas-webview-overlay.requirements.txt`
+  のSHA-256と照合します。
+- [proxy_tools 0.1.0](https://pypi.org/project/proxy-tools/0.1.0/#files) は
+  公式sdistを使用します。原本SHA-256は
+  `ccb3751f529c047e2d8a58440d86b205303cf0fe8146f784d1cbcd94f0a28010`。
+  原本を確認し、隔離済み作業環境の既存pip 26.3 / setuptools 84.2.1 / wheel
+  0.48.0（Python 3.12）で、`SOURCE_DATE_EPOCH=1399248000` を設定して
+  `python -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir wheelhouse ./proxy_tools-0.1.0.tar.gz`
+  を実行します。生成wheelは固定ハッシュと、パッケージソースが原本と一致する
+  ことを確認します。ハッシュが異なる場合は使わず、ロックを緩めません。
+- Windowsでは、各作業パスを専用領域に置き、元のvenvへインストールしません。
+  下記では `$Python` は既存venvの実行ファイル、`$Wheelhouse` と
+  `$Overlay` は専用領域内の絶対パスです。既存overlayへの上書きはしません。
+
+```powershell
+if (Test-Path -LiteralPath $Overlay) { throw "Overlay already exists" }
+& $Python -B -I -m pip install --no-index --no-deps --no-cache-dir --require-hashes `
+  --find-links $Wheelhouse --target $Overlay -r packaging/haas-webview-overlay.requirements.txt
+if ($LASTEXITCODE -ne 0) { throw "Overlay preparation failed" }
+$env:PYTHONPATH = $Overlay
+& $Python -B -s -m pip check
+if ($LASTEXITCODE -ne 0) { throw "Overlay dependencies are incomplete" }
+# このシェルで上記の専用specを -B -s -m PyInstaller でビルドし、監査と起動確認を行う。
+# -I は依存解決時に PYTHONPATH を無視するため、凍結時には指定しない。
+```
+
+専用exeは `RumbleJapanese-HaasOnnx.exe` です。Windowsの既定のログ・モデル・
+キャッシュは `%LOCALAPPDATA%\RumbleJapaneseHaasLite` に分離し、初回モデルは
+利用者が明示的に取得します。既存モデルを読む検証は、照合済みモデルを
+`RUMBLE_MODEL_HOME` で明示した場合だけとし、自動移行は行いません。
+標準版のexe・インストールID・自動更新は変更しません。
+
+将来Setupを作る場合は専用ID `xmeta.RumbleJapanese.HaasLite`、専用exeとショート
+カットを使用し、自動更新は無効のままとします。候補タグ案は `haas-v0.1.0`
+（既存CUDA公開ワークフローの `v*` 対象外）、内部パッケージ版は `0.1.0` です。
+現時点でこのタグ・Setup・Releaseは存在せず、専用包装・インストール検証は未実装です。
+公開前には、`proxy_tools` の配布メタデータとソース表記のライセンス差異も含む
+再配布権・通知の確認、候補ハッシュと署名の固定、Windows既定保護下での
+インストール・起動・更新無効・標準版との共存・アンインストールを別途検証します。
+
+### Haas Lite 専用のインストーラー候補（未公開）
+
+ポータブル候補とインストーラー候補は同じ出力先を使いません。
+インストーラー候補だけ、固定した既存 Velopack Python SDK
+`velopack==1.2.161` を用意して `RUMBLE_HAAS_VELOPACK=1` で
+同じ Haas spec を凍結し、`RumbleJapanese-HaasOnnx-InstallerPayload`
+に対して監査に `--velopack` を付けます。アプリ本体は
+`RumbleJapanese-HaasOnnx.exe`、専用パッケージ ID は
+`xmeta.RumbleJapanese.HaasLite` です。標準版のパッケージ ID や更新フィードを
+使わず、自動更新を適用しません。通常起動時のSDK失敗は専用データ先の
+`last-error.log` に記録し、インストーラーのフックは画面を開きません。
+
+`proxy_tools` 0.1.0 の PyPI パッケージメタデータは MIT 表記ですが、
+収載実装は BSD 表記で、公式 sdist と
+[固定上流コミットの実装](https://github.com/jtushman/proxy_tools/tree/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6)が一致します。
+[上流のライセンス本文](https://github.com/jtushman/proxy_tools/blob/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6/LICENSE.txt)
+を無改変で同梱し、凍結版の監査でも確認します。表記差異の法的な確定判断ではありません。
+
+公開前に、対象コミットの凍結物を固定し、Windows の既定保護を有効にしたまま、
+専用 ID の実インストール・文字起こし・標準版との共存・アンインストールを確認します。
+未署名のプレビューを出す場合は、署名なしと配布ファイルの SHA-256 を明示します。
+Windows の保護に阻まれた場合は検証失敗とし、保護を変更または回避しません。
+標準版の `v*` 公開ワークフローを Haas Lite には使用しません。
+
+#### Haas Lite のランタイム通知
+
+Haas Lite の凍結には Windows CPython 3.13.12、PyInstaller 6.22.3、
+pythonnet 3.2.1、ONNX Runtime 1.24.3 を使います。標準版の依存設定は変更しません。
+[固定した通知・実バイナリの照合台帳](licenses/haas_lite_runtime/manifest.json) は、
+Windows版CPythonの通知、PyInstallerのブートローダー例外を含むCOPYING、
+pythonnet、WebView2 SDK NuGet 1.0.3856.49のLICENSEとNOTICE、
+インストーラー版だけのVelopack SDKライセンスの原文・出典・ハッシュを保持します。
+凍結後は、同梱通知に加えてWebView2の5 DLLとONNX Runtimeの通知も
+信頼するソース側の台帳を基準に照合します。Edgeランタイム本体やモデル重みを
+同梱しているという意味ではありません。
+
+この台帳は列挙したファイルの確認であり、配布適格性の認定ではありません。
+現候補に入るFFmpegの対応ソース（固定ビルド、静的リンク依存、パッチ、設定と
+提供方法）、同梱のMSVC/UCRTの供給元・再配布条件、Velopackのネイティブ依存と
+包装時に追加される更新器・スタブの通知は別途確認が必要です。未確認のまま
+この候補を公開しません。
