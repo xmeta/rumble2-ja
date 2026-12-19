@@ -35,13 +35,17 @@ def startup_report(path: Path) -> int:
     return 0 if report["ok"] else 1
 
 
-def main():
+def configure_haas_runtime() -> None:
     # The separately named executable cannot silently select the standard profile.
     os.environ["RUMBLE_PROFILE"] = "haas-onnx"
     multiprocessing.freeze_support()
     if getattr(sys, "frozen", False):
         ffmpeg = Path(sys._MEIPASS) / "candidate_ffmpeg" / "ffmpeg.exe"
         os.environ["RUMBLE_FFMPEG"] = str(ffmpeg)
+
+
+def main():
+    configure_haas_runtime()
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-onnx-candidate":
         raise SystemExit(startup_report(Path(sys.argv[2])))
     if len(sys.argv) != 1:

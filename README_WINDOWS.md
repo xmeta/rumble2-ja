@@ -462,3 +462,27 @@ if ($LASTEXITCODE -ne 0) { throw "Overlay dependencies are incomplete" }
 公開前には、`proxy_tools` の配布メタデータとソース表記のライセンス差異も含む
 再配布権・通知の確認、候補ハッシュと署名の固定、Windows既定保護下での
 インストール・起動・更新無効・標準版との共存・アンインストールを別途検証します。
+
+### Haas Lite 専用のインストーラー候補（未公開）
+
+ポータブル候補とインストーラー候補は同じ出力先を使いません。
+インストーラー候補だけ、固定した既存 Velopack Python SDK
+`velopack==1.2.161` を用意して `RUMBLE_HAAS_VELOPACK=1` で
+同じ Haas spec を凍結し、`RumbleJapanese-HaasOnnx-InstallerPayload`
+に対して監査に `--velopack` を付けます。アプリ本体は
+`RumbleJapanese-HaasOnnx.exe`、専用パッケージ ID は
+`xmeta.RumbleJapanese.HaasLite` です。標準版のパッケージ ID や更新フィードを
+使わず、自動更新を適用しません。通常起動時のSDK失敗は専用データ先の
+`last-error.log` に記録し、インストーラーのフックは画面を開きません。
+
+`proxy_tools` 0.1.0 の PyPI パッケージメタデータは MIT 表記ですが、
+収載実装は BSD 表記で、公式 sdist と
+[固定上流コミットの実装](https://github.com/jtushman/proxy_tools/tree/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6)が一致します。
+[上流のライセンス本文](https://github.com/jtushman/proxy_tools/blob/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6/LICENSE.txt)
+を無改変で同梱し、凍結版の監査でも確認します。表記差異の法的な確定判断ではありません。
+
+公開前に、対象コミットの凍結物を固定し、Windows の既定保護を有効にしたまま、
+専用 ID の実インストール・文字起こし・標準版との共存・アンインストールを確認します。
+未署名のプレビューを出す場合は、署名なしと配布ファイルの SHA-256 を明示します。
+Windows の保護に阻まれた場合は検証失敗とし、保護を変更または回避しません。
+標準版の `v*` 公開ワークフローを Haas Lite には使用しません。

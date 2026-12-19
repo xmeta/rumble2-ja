@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Portable opt-in CPU Haas v1.5 candidate, built separately from Rumble."""
+from hashlib import sha256
 from importlib.metadata import version
 import os
 from pathlib import Path
@@ -10,6 +11,20 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dyn
 if sys.platform != "win32":
     raise RuntimeError("This candidate spec is for Windows")
 root = Path(SPECPATH).resolve().parent
+installer_build = os.getenv("RUMBLE_HAAS_VELOPACK", "0")
+if installer_build not in {"0", "1"}:
+    raise RuntimeError("RUMBLE_HAAS_VELOPACK must be 0 or 1")
+with_velopack = installer_build == "1"
+entry = "windows_haas_velopack_main.py" if with_velopack else "windows_haas_onnx_main.py"
+notice = root / "licenses" / "proxy_tools-0.1.0-LICENSE.txt"
+if sha256(notice.read_bytes()).hexdigest() != "a428fb8a2e762af3eb0a6edbbb88e9b42ccfee80fd9b423958bcacf9b9abbfe4":
+    raise RuntimeError("ProxyTools BSD notice missing or changed")
+velo_data, velo_binaries, velo_imports = [], [], []
+if with_velopack:
+    if version("velopack") != "1.2.161":
+        raise RuntimeError("Haas Lite installer payload requires velopack==1.2.161")
+    velo_data, velo_binaries, velo_imports = collect_all("velopack")
+    velo_data += copy_metadata("velopack")
 for package, expected in {"pywebview": "6.2.1", "bottle": "0.13.4", "proxy-tools": "0.1.0"}.items():
     if version(package) != expected:
         raise RuntimeError(f"Haas candidate requires the isolated {package}=={expected} overlay")
@@ -31,21 +46,25 @@ if not web_imports or not ort_binaries:
     raise RuntimeError("Existing Windows WebView and ONNX Runtime packages are required")
 # The ordinary app module is reused, but non-profile engine paths are disabled.
 excluded = ["torch", "torchaudio", "torchvision", "transformers", "silero_vad",
-            "sherpa_onnx", "inworld", "kernels", "velopack", "live",
+            "sherpa_onnx", "inworld", "kernels", "live",
             "onnx", "onnxruntime.transformers", "onnxruntime.tools", "onnxruntime.quantization",
             "onnxruntime.training", "pytest", "numba", "pandas", "sklearn", "matplotlib"]
+if not with_velopack:
+    excluded.append("velopack")
 a = Analysis(
-    [str(root / "src" / "windows_haas_onnx_main.py")],
+    [str(root / "src" / entry)],
     pathex=[str(root / "src")],
-    binaries=web_binaries + ort_binaries,
+    binaries=web_binaries + ort_binaries + velo_binaries,
     datas=[(str(root / "static"), "static"),
-           (str(root / "licenses" / "Haas-ASR-APACHE-2.0.txt"), "licenses")]
-          + [(str(p), "candidate_ffmpeg") for p in ffmpeg] + web_data + ort_data,
+           (str(root / "licenses" / "Haas-ASR-APACHE-2.0.txt"), "licenses"),
+           (str(notice), "licenses")]
+          + [(str(p), "candidate_ffmpeg") for p in ffmpeg] + web_data + ort_data + velo_data,
     hiddenimports=["pythonnet", "uvicorn.protocols.http.h11_impl",
-                   "uvicorn.lifespan.on", "uvicorn.loops.asyncio"] + web_imports + ort_imports,
+                   "uvicorn.lifespan.on", "uvicorn.loops.asyncio"] + web_imports + ort_imports + velo_imports,
     excludes=excluded, noarchive=False,
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RumbleJapanese-HaasOnnx",
           console=False, upx=False)
-coll = COLLECT(exe, a.binaries, a.datas, name="RumbleJapanese-HaasOnnx", upx=False)
+output_name = "RumbleJapanese-HaasOnnx-InstallerPayload" if with_velopack else "RumbleJapanese-HaasOnnx"
+coll = COLLECT(exe, a.binaries, a.datas, name=output_name, upx=False)

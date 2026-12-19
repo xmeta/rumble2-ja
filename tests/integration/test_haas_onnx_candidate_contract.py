@@ -20,6 +20,8 @@ def from_file(name, path):
 
 audit = from_file("audit_candidate", "packaging/audit_haas_onnx_bundle.py")
 entry = from_file("haas_entry", "src/windows_haas_onnx_main.py")
+with patch.dict(sys.modules, {"windows_haas_onnx_main": entry}):
+    installer = from_file("haas_installer", "src/windows_haas_velopack_main.py")
 
 
 class CandidateContractTest(unittest.TestCase):
@@ -61,13 +63,105 @@ class CandidateContractTest(unittest.TestCase):
             sys.modules, {"PyInstaller.archive.readers": SimpleNamespace(CArchiveReader=Archive)}
         ):
             bundle = Path(tmp)
+            license_path = bundle / "_internal/licenses/proxy_tools-0.1.0-LICENSE.txt"
+            license_path.parent.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "ProxyTools BSD notice"):
+                audit.audit(bundle)
+            license_path.write_bytes((ROOT / "licenses/proxy_tools-0.1.0-LICENSE.txt").read_bytes())
             for name in ("RumbleJapanese-HaasOnnx.exe", "ffmpeg.exe", "FFMPEG_LICENSE.txt",
                          "onnxruntime_pybind11_state.pyd"):
                 (bundle / name).touch()
             with self.assertRaisesRegex(ValueError, r"ondevice\.onnx\.run"):
                 audit.audit(bundle)
             embedded["ondevice.onnx.run"] = ()
-            self.assertEqual(audit.audit(bundle), (4, 4))
+            self.assertEqual(audit.audit(bundle), (5, 4))
+            with self.assertRaisesRegex(ValueError, "Velopack runtime"):
+                audit.audit(bundle, with_velopack=True)
+            embedded["velopack"] = ()
+            self.assertEqual(audit.audit(bundle, with_velopack=True), (5, 5))
+            with self.assertRaisesRegex(ValueError, "Velopack runtime"):
+                audit.audit(bundle)
+            license_path.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "ProxyTools BSD notice"):
+                audit.audit(bundle, with_velopack=True)
+
+    def test_notice_audit_refuses_oversize_and_reparse_paths(self):
+        from stat import S_IFDIR
+        with TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            path = bundle / "_internal/licenses/proxy_tools-0.1.0-LICENSE.txt"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"x" * 4097)
+            with self.assertRaisesRegex(ValueError, "ProxyTools BSD notice missing or changed"):
+                audit.check_proxy_notice(bundle)
+            fake_link = SimpleNamespace(st_mode=S_IFDIR, st_file_attributes=1024)
+            real_lstat = Path.lstat
+            with patch.object(audit.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024, create=True), patch.object(
+                Path, "lstat", lambda self: fake_link if self == path.parent else real_lstat(self)
+            ):
+                with self.assertRaisesRegex(ValueError, "Linked ProxyTools"):
+                    audit.check_proxy_notice(bundle)
+
+    def test_installer_dispatch_preserves_privacy_and_never_opens_gui_for_hook(self):
+        events = []
+        fake = SimpleNamespace(main=lambda: events.append(("gui", [])))
+        with patch.object(installer, "configure_haas_runtime"), patch.dict(
+            sys.modules, {"windows_main": fake}
+        ), patch.object(installer, "run_sdk", side_effect=lambda a: events.append(("sdk", a))), patch.object(
+            installer, "startup_report", side_effect=lambda p: events.append(("probe", p)) or 0
+        ):
+            for hook in sorted(installer.HOOKS):
+                self.assertEqual(installer.main([hook, "0.1.0"]), 0)
+            self.assertEqual(events, [("sdk", [hook, "0.1.0"]) for hook in sorted(installer.HOOKS)])
+            events.clear()
+            for invalid in (["--veloapp-install"], ["--veloapp-install", "0.1.0", "extra"],
+                            ["--veloapp-install", "01.1.0"], ["--other", "0.1.0"]):
+                self.assertEqual(installer.main(invalid), 2)
+            self.assertEqual(events, [])
+            self.assertEqual(installer.main(["--verify-onnx-candidate", "result.json"]), 0)
+            self.assertEqual(events, [("probe", Path("result.json"))])
+            events.clear()
+            self.assertEqual(installer.main([]), 0)
+            self.assertEqual(events, [("sdk", []), ("gui", [])])
+
+    def test_sdk_failure_is_logged_for_normal_start_but_hook_is_noninteractive(self):
+        with TemporaryDirectory() as tmp:
+            messages = []
+            directory = Path(tmp) / "HaasLite"
+            fake = SimpleNamespace(
+                main=lambda: self.fail("GUI must not start after SDK failure"),
+                show_error=messages.append,
+                windows_user_data_dir=lambda: directory,
+            )
+            with patch.object(installer, "configure_haas_runtime"), patch.dict(
+                sys.modules, {"windows_main": fake}
+            ), patch.object(installer, "run_sdk", side_effect=RuntimeError("synthetic SDK failure")):
+                for hook in installer.HOOKS:
+                    self.assertEqual(installer.main([hook, "0.1.0"]), 1)
+                self.assertEqual(messages, [])
+                self.assertFalse(directory.exists())
+                self.assertEqual(installer.main([]), 1)
+            self.assertEqual(len(messages), 1)
+            self.assertIn("last-error.log", messages[0])
+            self.assertIn("synthetic SDK failure", (directory / "last-error.log").read_text(encoding="utf-8"))
+
+    def test_sdk_configuration_rejects_wrong_version_and_disables_auto_apply(self):
+        calls = []
+        sdk = SimpleNamespace(
+            set_auto_apply_on_startup=lambda enabled: calls.append(("auto_apply", enabled)) or sdk,
+            set_args=lambda args: calls.append(("args", args)) or sdk,
+            run=lambda: calls.append(("run",)),
+        )
+        with patch.object(sys, "frozen", True, create=True), patch.dict(
+            sys.modules, {"velopack": SimpleNamespace(App=lambda: sdk)}
+        ):
+            with patch.object(installer, "version", return_value="wrong"):
+                with self.assertRaisesRegex(RuntimeError, "requires the frozen"):
+                    installer.run_sdk([])
+                self.assertEqual(calls, [])
+            with patch.object(installer, "version", return_value="1.2.161"):
+                installer.run_sdk(["--veloapp-install", "0.1.0"])
+            self.assertEqual(calls, [("auto_apply", False), ("args", ["--veloapp-install", "0.1.0"]), ("run",)])
 
 
 if __name__ == "__main__":

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import re
+import stat
 
 MODULES = frozenset({"torch", "torchaudio", "torchvision", "transformers", "silero_vad", "sherpa_onnx", "inworld"})
 NATIVE = re.compile(r"(?:lib)?(?:torch|c10|fbgemm|caffe2)[a-z0-9_-]*\.(?:dll|pyd|so)(?:\.[0-9]+)*$", re.I)
@@ -17,9 +19,33 @@ def forbidden(name: str, *, module=False) -> bool:
                for part in parts) or bool(NATIVE.fullmatch(parts[-1]))
 
 
-def audit(bundle: Path) -> tuple[int, int]:
+def check_proxy_notice(bundle: Path) -> None:
+    relative = ("_internal", "licenses", "proxy_tools-0.1.0-LICENSE.txt")
+    path = bundle
+    for part in (None, *relative):
+        if part is not None:
+            path = path / part
+        try:
+            info = path.lstat()
+        except OSError as exc:
+            raise ValueError("ProxyTools BSD notice missing or changed") from exc
+        reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if reparse or stat.S_ISLNK(info.st_mode):
+            raise ValueError("Linked ProxyTools BSD notice")
+        expected = stat.S_ISREG if part == relative[-1] else stat.S_ISDIR
+        if not expected(info.st_mode):
+            raise ValueError("ProxyTools BSD notice missing or changed")
+    with path.open("rb") as handle:
+        data = handle.read(4097)
+    if (len(data) > 4096 or sha256(data).hexdigest()
+            != "a428fb8a2e762af3eb0a6edbbb88e9b42ccfee80fd9b423958bcacf9b9abbfe4"):
+        raise ValueError("ProxyTools BSD notice missing or changed")
+
+
+def audit(bundle: Path, *, with_velopack: bool = False) -> tuple[int, int]:
     from PyInstaller.archive.readers import CArchiveReader
 
+    check_proxy_notice(bundle)
     app = bundle / "RumbleJapanese-HaasOnnx.exe"
     if not app.is_file():
         raise ValueError("Candidate executable not found")
@@ -37,6 +63,8 @@ def audit(bundle: Path) -> tuple[int, int]:
         raise ValueError("Expected a PyInstaller PYZ archive")
     modules = {name for item in archives for name in archive.open_embedded_archive(item).toc}
     bad += sorted(name for name in modules if forbidden(name, module=True))
+    if with_velopack != ("velopack" in modules):
+        raise ValueError("Candidate Velopack runtime does not match the selected package type")
     if bad:
         raise ValueError("Unexpected heavy runtime entries: " + ", ".join(bad[:20]))
     for module in ("app", "haas_onnx_probe", "onnxruntime", "ondevice.onnx.run"):
@@ -48,5 +76,7 @@ def audit(bundle: Path) -> tuple[int, int]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
-    files, modules = audit(parser.parse_args().bundle)
+    parser.add_argument("--velopack", action="store_true", help="Expect the dedicated installer SDK")
+    args = parser.parse_args()
+    files, modules = audit(args.bundle, with_velopack=args.velopack)
     print(f"Inspected {files} files and {modules} embedded modules; no excluded heavy runtime entries")

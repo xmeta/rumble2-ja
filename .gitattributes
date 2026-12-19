@@ -9,3 +9,5 @@
 *.7z binary
 *.png binary
 *.ico binary
+
+licenses/proxy_tools-0.1.0-LICENSE.txt -text
