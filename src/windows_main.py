@@ -162,7 +162,7 @@ def initialize_velopack() -> None:
         velopack.App().set_auto_apply_on_startup(False).run()
 
 
-def run_application() -> None:
+def run_application(*, smoke_report: Path | None = None) -> None:
     multiprocessing.freeze_support()
     try:
         initialize_velopack()
@@ -174,6 +174,10 @@ def run_application() -> None:
         show_error("アプリの起動処理に失敗しました。\n\nログ: " + str(log_dir / "last-error.log")
                    + "\n\n" + details[-750:])
         raise
+    if smoke_report is not None:
+        verify_gui_runtime()
+        smoke_report.write_text(json.dumps({"ok": True, "frozen": bool(getattr(sys, "frozen", False))}), encoding="utf-8")
+        return
     main()
 
 
@@ -181,4 +185,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
         multiprocessing.freeze_support()
         raise SystemExit(verify_runtime(Path(sys.argv[2])))
-    run_application()
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-lifecycle":
+        run_application(smoke_report=Path(sys.argv[2]))
+    else:
+        run_application()

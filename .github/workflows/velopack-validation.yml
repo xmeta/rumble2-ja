@@ -120,6 +120,16 @@ jobs:
           $parsed = $result | ConvertFrom-Json
           if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data -or -not $parsed.haas_v15_runtime -or -not $parsed.windows_gui_runtime) { throw 'Frozen ASR runtime verification failed' }
 
+      - name: Verify actual frozen portable lifecycle
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist_release/RumbleJapanese/RumbleJapanese.exe).Path
+          $report = Join-Path $env:RUNNER_TEMP 'portable-lifecycle.json'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--verify-lifecycle', ('"' + $report + '"')) -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Portable lifecycle timeout' }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw 'Portable lifecycle failed' }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          if (-not $r.ok -or -not $r.frozen) { throw 'Portable lifecycle invalid' }
       - name: Reclaim disk space before packaging
         shell: pwsh
         run: |
@@ -157,6 +167,12 @@ jobs:
           $r = Get-Content $report -Raw | ConvertFrom-Json
           if (-not $r.ok -or -not $r.windows_gui_runtime) { throw 'Installed GUI runtime failed' }
           Get-Content $report
+          $report = Join-Path $env:RUNNER_TEMP 'installed-lifecycle.json'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--verify-lifecycle', ('"' + $report + '"')) -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Installed lifecycle timeout' }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw 'Installed lifecycle failed' }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          if (-not $r.ok -or -not $r.frozen) { throw 'Installed lifecycle invalid' }
       - name: Report GitHub release eligibility
         if: always()
         shell: pwsh

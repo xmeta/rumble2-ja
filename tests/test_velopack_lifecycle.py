@@ -48,3 +48,16 @@ def test_sdk_error_logged_and_not_swallowed(tmp_path, monkeypatch):
         windows_main.run_application()
     assert 'sdk failed' in (tmp_path / 'RumbleJapanese' / 'last-error.log').read_text()
     assert shown and 'sdk failed' in shown[0]
+
+
+def test_smoke_uses_normal_lifecycle(tmp_path, monkeypatch):
+    import json
+    calls = []
+    monkeypatch.setattr(windows_main.multiprocessing, 'freeze_support', lambda: calls.append('freeze'))
+    monkeypatch.setattr(windows_main, 'initialize_velopack', lambda: calls.append('sdk'))
+    monkeypatch.setattr(windows_main, 'verify_gui_runtime', lambda: calls.append('gui'))
+    monkeypatch.setattr(windows_main, 'main', lambda: pytest.fail('smoke must not open window'))
+    report = tmp_path / 'report.json'
+    windows_main.run_application(smoke_report=report)
+    assert calls == ['freeze', 'sdk', 'gui']
+    assert json.loads(report.read_text())['ok']
