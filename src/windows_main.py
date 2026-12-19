@@ -93,7 +93,8 @@ def verify_runtime(report_path: Path) -> int:
         verify_gui_runtime()
         report["windows_gui_runtime"] = True
         report.update(ok=True, transformers=transformers.__version__, torch=torch.__version__,
-                      onnxruntime=onnxruntime.__version__, haas_v15_runtime=True)
+                      onnxruntime=onnxruntime.__version__, haas_v15_runtime=True,
+                      torch_cuda_version=torch.version.cuda)
     except Exception:
         report["error"] = traceback.format_exc()
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
