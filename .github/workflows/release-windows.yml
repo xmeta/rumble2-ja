@@ -193,7 +193,7 @@ jobs:
           $result = Get-Content -LiteralPath $report -Raw
           Write-Host $result
           $parsed = $result | ConvertFrom-Json
-          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data -or -not $parsed.haas_v15_runtime) { throw 'Frozen ASR runtime verification failed' }
+          if ($process.ExitCode -ne 0 -or -not $parsed.ok -or -not $parsed.frozen -or -not $parsed.kernels_dependency_data -or -not $parsed.haas_v15_runtime -or -not $parsed.windows_gui_runtime) { throw 'Frozen ASR runtime verification failed' }
 
       - name: Reclaim disk space before packaging
         shell: pwsh
@@ -259,7 +259,7 @@ jobs:
 
           ### インストール・起動方法
           1. 添付の `.7z` アーカイブ（2GB超で分割されている場合は `.7z.001`, `.7z.002`, ... すべて）をダウンロードします。
-          2. 最新の [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します（古い7-Zip 18.05では一部の圧縮方式に非対応です）。
+          2. SHA256SUMS.txt で公式配布物の整合性を確認し、7zのプロパティに「ブロックの解除」があれば解除してから、最新の [7-Zip](https://www.7-zip.org/) で展開し、`RumbleJapanese\RumbleJapanese.exe` を起動します（古い7-Zip 18.05では一部の圧縮方式に非対応です）。
           3. **モデルの取得**:
              - **Rumble-2-Flash**: 画面上のダウンロードボタンから取得します（約1.03GB、`%LOCALAPPDATA%\RumbleJapanese\hf_cache\rumble-2-flash`）。
              - **Haas / Inworld Voice Isolator**: 画面上で各モデルを選ぶと表示されるダウンロードボタンから取得できます（`%LOCALAPPDATA%\RumbleJapanese\models`、SHA-256検証付き）。
