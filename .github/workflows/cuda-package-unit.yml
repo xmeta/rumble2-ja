@@ -1,0 +1,62 @@
+name: CUDA package unit tests
+
+on:
+  pull_request:
+    branches: [main, feat/velopack-installer]
+    paths:
+      - .github/workflows/cuda-package-unit.yml
+      - packaging/gpu_build_inputs.py
+      - packaging/pack_gpu_distribution.py
+      - packaging/RumbleJapanese-lean.spec
+      - src/gpu_*.py
+      - src/windows_main.py
+      - tests/integration/gpu_pin_frozen_smoke.py
+      - tests/test_gpu_*.py
+      - tests/test_velopack_lifecycle.py
+      - tests/test_windows_runtime.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cuda-package-unit-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic-windows:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install lightweight test dependency
+        run: python -m pip install pytest==8.4.2
+      - name: Check candidate using synthetic parts only
+        run: >-
+          python -m pytest -q
+          tests/test_gpu_runtime.py
+          tests/test_gpu_distribution_packaging.py
+          tests/test_gpu_distribution.py
+          tests/test_velopack_lifecycle.py
+          tests/test_windows_runtime.py
+
+  frozen-pin-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install only PyInstaller and its dependencies
+        run: >-
+          python -m pip install --only-binary=:all: PyInstaller==6.19.0
+      - name: Check pin binding with a synthetic frozen executable
+        run: python tests/integration/gpu_pin_frozen_smoke.py

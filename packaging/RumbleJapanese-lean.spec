@@ -7,6 +7,10 @@ as a safe rollback until this build passes the complete end-to-end checks.
 
 PyInstaller docs: https://pyinstaller.org/en/stable/spec-files.html
 """
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from PyInstaller.utils.hooks import (
     collect_all,
@@ -44,9 +48,39 @@ ort_datas, ort_binaries, ort_hiddenimports = collect_all("onnxruntime")
 
 REPO_ROOT = Path(SPECPATH).resolve().parent
 
+# Optional release build input, never populated by the ordinary PR CI.
+# The metadata is copied into (and must be covered by) the trusted CPU
+# distribution. The app does not fetch a manifest over the network.
+gpu_datas = []
+gpu_hidden = []
+gpu_pathex = []
+gpu_manifest_input = os.getenv("RUMBLE_GPU_MANIFEST")
+if gpu_manifest_input:
+    import torch
+    if torch.version.cuda is not None:
+        raise RuntimeError("Only the CPU build may carry GPU distribution metadata")
+    thumbprint = os.getenv("RUMBLE_GPU_SIGNER_THUMBPRINT", "")
+    commit = subprocess.check_output(
+        ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True
+    ).strip()
+    sys.path[:0] = [str(REPO_ROOT / "packaging"), str(REPO_ROOT / "src")]
+    try:
+        from gpu_build_inputs import stage_gpu_build_inputs
+        gpu_metadata_dir = tempfile.TemporaryDirectory(prefix="rumble-gpu-metadata-")
+        gpu_inputs = stage_gpu_build_inputs(
+            Path(gpu_manifest_input), Path(gpu_metadata_dir.name), commit, thumbprint
+        )
+        # The module is compiled into the signed executable's PYZ. The
+        # untrusted one-dir JSON data is validated against the compiled pin.
+        gpu_pathex = gpu_inputs["pathex"]
+        gpu_hidden = gpu_inputs["hiddenimports"]
+        gpu_datas = gpu_inputs["datas"]
+    finally:
+        del sys.path[:2]
+
 a = Analysis(
     [str(REPO_ROOT / "src" / "windows_main.py")],
-    pathex=[str(REPO_ROOT / "src")],
+    pathex=gpu_pathex + [str(REPO_ROOT / "src")],
     binaries=collect_dynamic_libs("torch") + web_binaries + haas_binaries + ort_binaries,
     datas=[(str(REPO_ROOT / "static"), "static"),
            (str(REPO_ROOT / "licenses" / "Haas-ASR-APACHE-2.0.txt"), "licenses")]
@@ -55,12 +89,12 @@ a = Analysis(
         # opened by file path at runtime and is not part of PyInstaller's PYZ.
         + collect_data_files("kernels")
         + collect_data_files("silero_vad")
-        + web_datas + haas_datas + ort_datas,
+        + web_datas + haas_datas + ort_datas + gpu_datas,
     hiddenimports=[
         "velopack",
         "pythonnet",
         "uvicorn.protocols.websockets.websockets_impl",
-    ] + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports + haas_hiddenimports + ort_hiddenimports,
+    ] + gpu_hidden + collect_submodules("inworld.voice_isolation") + collect_submodules("transformers.models.qwen3_asr") + web_hiddenimports + haas_hiddenimports + ort_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
