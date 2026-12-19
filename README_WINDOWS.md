@@ -371,6 +371,6 @@ CPU版を凍結するときに `RUMBLE_GPU_MANIFEST` に生成済み `gpu-runtim
 
 GitHub Actionsの `CUDA package unit tests` は、少量の合成アーカイブを使いWindows上で分割・検証・展開・取消・失敗時のCPU維持を確認します。大容量の実パッケージやモデルの取得、インストーラー実行は行いません。
 
-開発者向け: PyInstallerを導入した環境で `python tests/integration/gpu_pin_frozen_smoke.py` を実行すると、合成one-dirでピンの実行ファイル内収載・外部JSONの1バイト変更の拒否・ピンなしでのCPU動作を検証できます。通常CIとは別の軽量確認であり、Windows署名や本番ビルドの合格を意味しません。
+同ワークフローの別ジョブでは、PyInstallerのみを追加してモデルなしの合成実行ファイルを生成します。開発者はPyInstallerを導入した環境で `python tests/integration/gpu_pin_frozen_smoke.py` を実行すると、合成one-dirでピンの実行ファイル内収載・外部JSONの1バイト変更の拒否・ピンなしでGPU設定が無効になることを検証できます。通常のインストーラー検証とは別の軽量確認であり、Windows署名や本番ビルドの合格を意味しません。
 
 **公開前に未確認の項目:** 署名済みのCPU/CUDA候補、配布元とライセンス、Windows 11の既定保護下での取得・起動、NVIDIA実機での音声認識とCPU回帰（#13）を確認してください。CUDAの自己診断はCUDAテンソルの演算とGUIランタイム読み込みまでで、HaasのGPU対応や文字起こし性能の合格を示すものではありません。既存Velopack自動更新の有効化・公開は本変更に含めません。
