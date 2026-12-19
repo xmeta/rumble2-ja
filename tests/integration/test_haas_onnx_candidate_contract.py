@@ -61,7 +61,7 @@ class CandidateContractTest(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch.dict(
             sys.modules, {"PyInstaller.archive.readers": SimpleNamespace(CArchiveReader=Archive)}
-        ), patch.object(audit, "check_runtime_notices"):
+        ), patch.object(audit, "check_runtime_notices"), patch.object(audit, "check_ffmpeg_provenance"):
             bundle = Path(tmp)
             license_path = bundle / "_internal/licenses/proxy_tools-0.1.0-LICENSE.txt"
             license_path.parent.mkdir(parents=True)
@@ -84,6 +84,81 @@ class CandidateContractTest(unittest.TestCase):
             license_path.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "ProxyTools BSD notice"):
                 audit.audit(bundle, with_velopack=True)
+
+    def test_fixed_ffmpeg_inputs_and_bundled_provenance(self):
+        import hashlib
+
+        ffmpeg = from_file("haas_ffmpeg", "packaging/haas_lite_ffmpeg.py")
+        with TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            dest = bundle / "_internal/candidate_ffmpeg"
+            dest.mkdir(parents=True)
+            binary = dest / "ffmpeg.exe"
+            license_file = dest / "FFMPEG_LICENSE.txt"
+            source = bundle / "source.zip"
+            fixture = [(binary, b"fake executable"), (license_file, b"license"), (source, b"source")]
+            rows = []
+            for path, body in fixture:
+                path.write_bytes(body)
+                rows.append(dict(bytes=len(body), sha256=hashlib.sha256(body).hexdigest()))
+            manifest = bundle / "haas_lite_ffmpeg_manifest.json"
+            manifest.write_text(json.dumps(dict(schema=1, target="windows-x64-haas-lite",
+                                                binary=rows[0], license=rows[1],
+                                                corresponding_source=rows[2])), encoding="utf-8")
+            with patch.object(ffmpeg, "MANIFEST", manifest):
+                self.assertEqual(ffmpeg.build_ffmpeg_files(dest, source), [binary, license_file, manifest])
+                (dest / manifest.name).write_bytes(manifest.read_bytes())
+                ffmpeg.audit_bundled_ffmpeg(bundle)
+                source.write_bytes(b"tamper")
+                with self.assertRaisesRegex(ValueError, "source ZIP SHA-256"):
+                    ffmpeg.build_ffmpeg_files(dest, source)
+                (dest / manifest.name).write_bytes(b" " * manifest.stat().st_size)
+                with self.assertRaisesRegex(ValueError, "provenance manifest SHA-256"):
+                    ffmpeg.audit_bundled_ffmpeg(bundle)
+                (dest / manifest.name).write_bytes(manifest.read_bytes())
+                license_file.write_bytes(b"invalid")
+                with self.assertRaisesRegex(ValueError, "license SHA-256"):
+                    ffmpeg.audit_bundled_ffmpeg(bundle)
+                license_file.write_bytes(b"license")
+                binary.write_bytes(b"fake executablE")
+                with self.assertRaisesRegex(ValueError, "binary SHA-256"):
+                    ffmpeg.audit_bundled_ffmpeg(bundle)
+
+    def test_ffmpeg_manifest_bounds_and_reparse_ancestors(self):
+        from stat import S_IFDIR, S_IFREG
+
+        ffmpeg = from_file("haas_ffmpeg_bounds", "packaging/haas_lite_ffmpeg.py")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "manifest.json"
+            manifest.write_bytes(b"x" * (ffmpeg.MAX_MANIFEST_BYTES + 1))
+            with patch.object(ffmpeg, "MANIFEST", manifest), patch.object(Path, "open") as opening:
+                with self.assertRaisesRegex(ValueError, "manifest exceeds"):
+                    ffmpeg._manifest()
+                opening.assert_not_called()
+
+            fake_read = unittest.mock.MagicMock()
+            fake_read.__enter__.return_value.read.return_value = b"x" * (ffmpeg.MAX_MANIFEST_BYTES + 1)
+            with patch.object(ffmpeg, "_regular_file", return_value=(manifest, 16)), patch.object(
+                ffmpeg, "MANIFEST", manifest
+            ), patch.object(Path, "open", return_value=fake_read):
+                with self.assertRaisesRegex(ValueError, "size changed"):
+                    ffmpeg._manifest()
+                fake_read.__enter__.return_value.read.assert_called_once_with(ffmpeg.MAX_MANIFEST_BYTES + 1)
+
+            real_lstat = Path.lstat
+            with patch.object(ffmpeg, "REPARSE_POINT", 1024), patch.object(
+                Path, "lstat", lambda self: SimpleNamespace(st_mode=S_IFDIR, st_file_attributes=1024)
+                if self == root else real_lstat(self)
+            ):
+                with self.assertRaisesRegex(ValueError, "linked.*ancestor"):
+                    ffmpeg._regular_file(manifest, "source manifest")
+            with patch.object(ffmpeg, "REPARSE_POINT", 1024), patch.object(
+                Path, "lstat", lambda self: SimpleNamespace(st_mode=S_IFREG, st_file_attributes=1024)
+                if self == manifest else real_lstat(self)
+            ):
+                with self.assertRaisesRegex(ValueError, "linked"):
+                    ffmpeg._regular_file(manifest, "source manifest")
 
     def test_only_system_ucrt_names_are_excluded(self):
         for name in ("UCRTBASE.DLL", r"nested\API-MS-Win-CRT-runtime-L1-1-0.DLL",
@@ -112,7 +187,9 @@ class CandidateContractTest(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch.dict(
             sys.modules, {"PyInstaller.archive.readers": SimpleNamespace(CArchiveReader=Archive)}
-        ), patch.object(audit, "check_proxy_notice"), patch.object(audit, "check_runtime_notices"):
+        ), patch.object(audit, "check_proxy_notice"), patch.object(audit, "check_runtime_notices"), patch.object(
+            audit, "check_ffmpeg_provenance"
+        ):
             bundle = Path(tmp)
             for name in ("RumbleJapanese-HaasOnnx.exe", "ffmpeg.exe", "FFMPEG_LICENSE.txt",
                          "onnxruntime_pybind11_state.pyd", "vcruntime140.dll", "msvcp140.dll"):

@@ -37,10 +37,10 @@ for package, expected in {"pywebview": "6.2.1", "bottle": "0.13.4", "proxy-tools
     if version(package) != expected:
         raise RuntimeError(f"Haas candidate requires the isolated {package}=={expected} overlay")
 
-ffmpeg_dir = Path(os.environ["RUMBLE_HAAS_FFMPEG_DIR"]).resolve(strict=True)
-ffmpeg = [ffmpeg_dir / name for name in ("ffmpeg.exe", "FFMPEG_LICENSE.txt")]
-if not all(p.is_file() and p.stat().st_size > 0 for p in ffmpeg):
-    raise RuntimeError("Provide the existing Windows LGPL FFmpeg binary and license")
+ffmpeg_dir = Path(os.environ["RUMBLE_HAAS_FFMPEG_DIR"])
+ffmpeg_source = Path(os.environ["RUMBLE_HAAS_FFMPEG_SOURCE_ZIP"])
+ffmpeg_helper = run_path(str(root / "packaging" / "haas_lite_ffmpeg.py"))
+ffmpeg = ffmpeg_helper["build_ffmpeg_files"](ffmpeg_dir, ffmpeg_source)
 web_data, web_binaries, web_imports = collect_all("webview")
 for package in ("pywebview", "bottle", "proxy-tools"):
     web_data += copy_metadata(package)

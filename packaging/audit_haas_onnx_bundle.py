@@ -57,6 +57,11 @@ def check_runtime_notices(bundle: Path, *, installer: bool) -> None:
     helper["verify_installed_notices"](bundle, installer=installer)
 
 
+def check_ffmpeg_provenance(bundle: Path) -> None:
+    helper = run_path(str(Path(__file__).with_name("haas_lite_ffmpeg.py")))
+    helper["audit_bundled_ffmpeg"](bundle)
+
+
 def audit(bundle: Path, *, with_velopack: bool = False) -> tuple[int, int]:
     from PyInstaller.archive.readers import CArchiveReader
 
@@ -67,8 +72,7 @@ def audit(bundle: Path, *, with_velopack: bool = False) -> tuple[int, int]:
         raise ValueError("Candidate executable not found")
     files = [path for path in bundle.rglob("*") if path.is_file()]
     names = {path.name.casefold() for path in files}
-    if not {"ffmpeg.exe", "ffmpeg_license.txt"} <= names:
-        raise ValueError("Candidate must include FFmpeg and its license")
+    check_ffmpeg_provenance(bundle)
     if not any(name.startswith("onnxruntime_pybind11_state") and name.endswith(".pyd") for name in names):
         raise ValueError("Candidate is missing the Windows ONNX Runtime extension")
     bad = [path.relative_to(bundle).as_posix() for path in files if forbidden(path.relative_to(bundle).as_posix())]

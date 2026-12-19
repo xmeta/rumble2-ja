@@ -390,8 +390,19 @@ GitHub Actionsの `CUDA package unit tests` は、少量の合成アーカイブ
 引き続きTorchを収載するため、プロファイルの指定だけで配布物は小さくなりません。
 
 独立したWindows one-dir候補は、既存のCPU/Velopack配布と別名で検証します。
-承認済みのLGPL版 `ffmpeg.exe` と `FFMPEG_LICENSE.txt` があるフォルダーを
-`RUMBLE_HAAS_FFMPEG_DIR` に指定し、既存候補とは別の出力・作業フォルダーを使います。
+Haas Lite専用の[固定FFmpeg台帳](packaging/haas_lite_ffmpeg_manifest.json)に合う
+`ffmpeg.exe` と上流 `COPYING.LGPLv2.1` 原文を `FFMPEG_LICENSE.txt` として置いた
+フォルダーを `RUMBLE_HAAS_FFMPEG_DIR` に指定します。対応ソースZIPのローカル
+パスは `RUMBLE_HAAS_FFMPEG_SOURCE_ZIP` に指定します。凍結前に3ファイルの
+サイズとSHA-256を検査し、一致しなければ停止します。ネットから自動取得しません。
+出力・作業フォルダーは既存候補と分けます。対応ソースZIPは凍結物に含めません。
+
+この専用候補は[固定の公式FFmpegソース](https://github.com/FFmpeg/FFmpeg/commit/bd505dec27ddadfdee2ee870c7eec1660a6806ae)
+から Windows x64 向けに自己ビルドしたものです。対応ソースZIP内の
+`SOURCE-README.md`、`toolchain-plan.txt`、`build-ffmpeg-trace.sh` に従います。
+GPL・version3・nonfree・ネットワークを無効にし、ファイル入力だけを有効にした
+私的候補です。標準CPU/CUDAのFFmpeg取得経路は変更しません。凍結監査ではソース側の
+台帳と、同梱台帳・EXE・ライセンスの一致を確認します。
 
 ```powershell
 python -m PyInstaller --distpath dist_haas_onnx --workpath build_haas_onnx packaging/RumbleJapanese-HaasOnnx.spec
@@ -500,7 +511,7 @@ pythonnet、WebView2 SDK NuGet 1.0.3856.49のLICENSEとNOTICE、
 同梱しているという意味ではありません。
 
 この台帳は列挙したファイルの確認であり、配布適格性の認定ではありません。
-現候補に入るFFmpegの対応ソース（固定ビルド、静的リンク依存、パッチ、設定と
-提供方法）、同梱のMSVC/UCRTの供給元・再配布条件、Velopackのネイティブ依存と
+FFmpegの対応ソース一式と提供方法の独立照合、静的リンク依存・設定の確認、
+同梱のMSVCの供給元・再配布条件、Velopackのネイティブ依存と
 包装時に追加される更新器・スタブの通知は別途確認が必要です。未確認のまま
 この候補を公開しません。
