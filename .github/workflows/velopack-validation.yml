@@ -11,6 +11,10 @@ permissions:
   contents: read
 jobs:
   validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [cpu, cu128]
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -46,12 +50,18 @@ jobs:
         run: |
           python -m venv .venv
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+          .\.venv\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/${{ matrix.runtime }}
           .\.venv\Scripts\python.exe -m pip install `
             fastapi "uvicorn[standard]" websockets python-multipart `
             numpy scipy pydantic transformers==5.25.0 kernels==0.19.1 safetensors sentencepiece `
             huggingface_hub==2.5.0 pywebview pythonnet pyinstaller pytest httpx velopack==1.2.161 `
             silero-vad==6.2.1 sherpa-onnx==2.0.1 onnxruntime==1.24.3 inworld-voice-isolation==1.0.0
+
+      - name: Verify selected PyTorch runtime
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.cuda); assert (torch.version.cuda is None) == ('${{ matrix.runtime }}' == 'cpu')"
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected PyTorch runtime' }
 
       - name: Download FFmpeg (LGPL win64)
         shell: pwsh

@@ -346,3 +346,5 @@ v0.1.2 の配布EXEでは、Transformers 5.25.0 が依存する `kernels` の `p
 ### Velopack インストーラー（開発中）
 
 Issue #11 の実験用CIは Velopack 1.2.161 の Setup.exe と更新パッケージを生成し、2 GiB制限（公開可否を別途報告）およびMOTW付きインストール後のCLR読み込みを検証します。公開・自動更新はまだ有効にしていません。ローカルWindowsビルド前に ` .venv\Scripts\python.exe -m pip install velopack==1.2.161` を実行してください。既存7z配布は維持します。
+
+CUDA分離方針（Issue #11）：実験CIでCPU版とCUDA版の同一アプリを別々に生成し、容量とインストール互換性を比較します。CPU版はGPU実行環境の取得前にも動作するベース候補です。GPUランタイムの取得・切替は未実装であり、既存CUDAポータブル版は維持します。
