@@ -82,6 +82,7 @@ footer{max-width:1120px;margin:18px auto 40px;padding:0 24px;color:#7c8999;font-
   <div class="muted" id="liveDetails">Silero VADの区間を最大12秒・5区間で再認識し、暫定テキストを更新します。</div>
 </div>
 </div>
+<p id="profileNotice" hidden>Haas-ja-v1.5 ONNX軽量候補：ファイル認識と録音後の認識に対応。ライブ認識・ノイズ除去・他モデルは対象外です。</p>
 <label for="asrModel" class="label">文字起こしモデル</label>
 <select id="asrModel"><option value="rumble" selected>Rumble-2-Flash（多言語・GPU対応）</option><option value="haas">Haas-ja-v1.0-dialogue（日本語会話・CPU）</option><option value="haas_v15">Haas-ja-v1.5（日本語・公式ONNX INT8・CPU）</option></select>
 <div class="asr-help" id="asrModelInfo" role="status">モデルの取得状況を確認しています。</div>

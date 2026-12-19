@@ -41,9 +41,18 @@ function recognitionBlocked(){
 }
 function updateRecognitionButtons(){
   $('start').disabled=busy||!selectedFile||recognitionBlocked();
-  $('liveStart').disabled=busy||recognitionBlocked();
+  $('liveStart').disabled=latestModelHealth?.profile==='haas-onnx'||busy||recognitionBlocked();
 }
 function syncModelButtons(d){
+  if(d.profile==='haas-onnx'){
+    $('asrModel').value='haas_v15';
+    for(const option of $('asrModel').options)option.disabled=option.value!=='haas_v15';
+    $('tabLive').hidden=true;
+    $('asrNoiseReduction').checked=false;
+    $('asrNoiseReduction').disabled=true;
+    $('asrNoiseModel').disabled=true;
+    $('profileNotice').hidden=false;
+  }
   latestModelHealth=d;
   const dl=d.model_download||{};
   const haasSelected=$('asrModel').value==='haas';

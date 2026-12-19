@@ -33,6 +33,9 @@ from haas_v15_engine import HaasV15Engine, HAAS_V15_MODEL_ID, download_haas_v15
 from noise_preprocess import INFERENCE_LOCK, download_voice_models, model_ready, reduce_file_chunk
 from rumble_model import MODEL_ID, MISSING_MODEL, download_rumble_model, resolved_dir as rumble_model_dir
 
+HAAS_ONNX_PROFILE = os.getenv("RUMBLE_PROFILE") == "haas-onnx"
+JOB_TEMP_PREFIX = "rumble-haas-lite_" if HAAS_ONNX_PROFILE else "rumble_"
+
 ROOT = bundle_root()
 APP_HOME = app_home()
 CHUNK_SECONDS = 24
@@ -173,6 +176,8 @@ haas_v15_engine = HaasV15Engine(APP_HOME / "haas_v15" / "Haas-ja-v1.5-int8")
 
 
 def select_engine(options: TranscriptionOptions, language: str):
+    if HAAS_ONNX_PROFILE and (options.model != "haas_v15" or options.noise_reduction):
+        raise ValueError("ONNX軽量候補はHaas-ja-v1.5のファイル認識のみです（ノイズ除去なし）")
     if options.model == "haas_v15":
         if language not in {"ja", "auto"}:
             raise ValueError("Haas-ja-v1.5は日本語専用です")
@@ -338,7 +343,7 @@ def cleanup_stale_temp_dirs(max_age_seconds: float = 86400.0) -> None:
     now = time.time()
     temp_root = Path(tempfile.gettempdir())
     try:
-        for entry in temp_root.glob("rumble_*"):
+        for entry in temp_root.glob(JOB_TEMP_PREFIX + "*"):
             if not entry.is_dir():
                 continue
             try:
@@ -390,17 +395,20 @@ def manifest():
 
 @app.get("/api/health")
 def health(model: str = "rumble"):
+    if HAAS_ONNX_PROFILE:
+        model = "haas_v15"
     selected = {"haas": haas_engine, "haas_v15": haas_v15_engine}.get(model, engine)
     with download_lock:
         dl = dict(model_download_state)
-    return {"ok": True, "model": {"haas": HAAS_MODEL_ID, "haas_v15": HAAS_V15_MODEL_ID}.get(model, MODEL_ID),
+    return {"ok": True, **({"profile": "haas-onnx"} if HAAS_ONNX_PROFILE else {}),
+            "model": {"haas": HAAS_MODEL_ID, "haas_v15": HAAS_V15_MODEL_ID}.get(model, MODEL_ID),
             "device": selected.device,
             "model_loaded": selected.model is not None,
-            "rumble_available": rumble_model_dir() is not None,
-            "haas_available": haas_engine.available(),
+            "rumble_available": not HAAS_ONNX_PROFILE and rumble_model_dir() is not None,
+            "haas_available": not HAAS_ONNX_PROFILE and haas_engine.available(),
             "haas_v15_available": haas_v15_engine.available(),
-            "noise_reduction_available": model_ready("offline") and model_ready("streaming"),
-            "clear_available": all((ROOT / "static" / "clear-assets" / f).is_file()
+            "noise_reduction_available": not HAAS_ONNX_PROFILE and model_ready("offline") and model_ready("streaming"),
+            "clear_available": not HAAS_ONNX_PROFILE and all((ROOT / "static" / "clear-assets" / f).is_file()
                                    for f in ("clear-studio.tflite", "ClearWeb.wasm", "clear-web.js")),
             "model_download": dl,
             "jobs": sum(j.state in {"queued", "running"} for j in jobs.values())}
@@ -418,7 +426,7 @@ async def enroll_haas_v15_focus(audio: UploadFile = File(...)):
         if live_gate["active"] or any(j.state in {"queued", "running"} for j in jobs.values()):
             raise HTTPException(409, "別の認識処理の終了後に話者登録してください")
     try:
-        with tempfile.TemporaryDirectory(prefix="rumble_focus_") as temp:
+        with tempfile.TemporaryDirectory(prefix=JOB_TEMP_PREFIX + "focus_") as temp:
             source = Path(temp) / ("speaker" + suffix)
             size = 0
             with source.open("wb") as stream:
@@ -474,6 +482,8 @@ def _run_model_download(name: str) -> None:
 
 @app.post("/api/models/{name}/download", status_code=202)
 def start_model_download(name: str):
+    if HAAS_ONNX_PROFILE and name != "haas_v15":
+        raise HTTPException(400, "ONNX軽量候補ではHaas-ja-v1.5のみ利用できます")
     if name not in {"rumble", "haas", "haas_v15", "inworld"}:
         raise HTTPException(400, "指定されたモデルはダウンロード対象外です")
     with download_lock:
@@ -521,7 +531,7 @@ async def submit(audio: UploadFile = File(...), language: str = Form("ja"),
         if active + in_flight_uploads >= MAX_QUEUE:
             raise HTTPException(429, "処理待ちが多いため、完了後に再試行してください")
         in_flight_uploads += 1
-    directory = Path(tempfile.mkdtemp(prefix="rumble_"))
+    directory = Path(tempfile.mkdtemp(prefix=JOB_TEMP_PREFIX))
     source = directory / ("source" + Path(filename).suffix.lower())
     try:
         size = 0
@@ -585,6 +595,7 @@ def cancel_job(job_id: str):
 
 
 # A single live capture session is mutually exclusive with queued file jobs.
-from live import install_live_routes
-install_live_routes(app, engine, jobs, jobs_lock, live_gate,
-                    select_engine=select_live_engine, consume_focus=consume_focus_token)
+if not HAAS_ONNX_PROFILE:
+    from live import install_live_routes
+    install_live_routes(app, engine, jobs, jobs_lock, live_gate,
+                        select_engine=select_live_engine, consume_focus=consume_focus_token)
