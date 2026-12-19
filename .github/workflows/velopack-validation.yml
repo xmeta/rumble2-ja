@@ -32,6 +32,10 @@ jobs:
       HF_HUB_DISABLE_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: Check synthetic installed-runtime inventory rules
+        if: matrix.runtime == 'cpu'
+        shell: pwsh
+        run: ./tests/integration/test_velopack_payload_inventory.ps1
       - name: Free disk space on runner
         shell: pwsh
         run: |
