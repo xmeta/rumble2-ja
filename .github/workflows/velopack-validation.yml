@@ -4,9 +4,18 @@ on:
     branches: [main]
     paths:
       - 'packaging/**'
-      - 'src/windows_main.py'
+      - 'src/**'
+      - 'static/**'
+      - 'tests/**'
+      - 'requirements*.txt'
+      - 'licenses/**'
+      - 'README_WINDOWS.md'
+      - '.github/workflows/release-windows.yml'
       - '.github/workflows/velopack-validation.yml'
   workflow_dispatch:
+concurrency:
+  group: velopack-validation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -148,18 +157,41 @@ jobs:
         shell: pwsh
         run: |
           ./packaging/pack_velopack.ps1 -Version 0.1.6 -PackDir dist_release/RumbleJapanese -OutputDir velopack_assets -ValidationOnly
-      - name: Install with Internet-zone metadata and verify runtime
+      - name: Apply and verify Internet-zone metadata
         shell: pwsh
         run: |
           $setup = Get-ChildItem velopack_assets -Filter '*-Setup.exe' | Select-Object -First 1
           Set-Content -LiteralPath $setup.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          if ((Get-Content -LiteralPath $setup.FullName -Stream Zone.Identifier -Raw) -notmatch 'ZoneId=3') { throw 'Missing setup MOTW' }
+      - name: Silent installer with progress
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem velopack_assets -Filter '*-Setup.exe' | Select-Object -First 1
           $p = Start-Process -FilePath $setup.FullName -ArgumentList '--silent' -PassThru
-          if (-not $p.WaitForExit(600000)) { $p.Kill(); throw 'Installer timeout' }
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          while (-not $p.WaitForExit(15000)) {
+            $p.Refresh()
+            Write-Host "Installer PID=$($p.Id) elapsed=$($watch.Elapsed.TotalSeconds)s CPU=$($p.TotalProcessorTime) free=$((Get-PSDrive C).Free)"
+            if ($watch.Elapsed.TotalSeconds -ge 600) {
+              $p.Kill()
+              throw 'Installer timeout'
+            }
+          }
+          Write-Host "Installer exit=$($p.ExitCode) elapsed=$($watch.Elapsed.TotalSeconds)s"
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+      - name: Verify installed DLL metadata
+        shell: pwsh
+        run: |
           $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
           $dll = Join-Path (Split-Path $exe) '_internal/pythonnet/runtime/Python.Runtime.dll'
           if (-not (Test-Path -LiteralPath $dll)) { throw 'Installed DLL missing' }
           if (Get-Item -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'Installed DLL inherited MOTW' }
+      - name: Verify installed ASR runtime
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
           $report = Join-Path $env:RUNNER_TEMP 'installed-runtime.json'
           $p = Start-Process -FilePath $exe -ArgumentList @('--verify-runtime', ('"' + $report + '"')) -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Installed runtime timeout' }
@@ -167,6 +199,11 @@ jobs:
           $r = Get-Content $report -Raw | ConvertFrom-Json
           if (-not $r.ok -or -not $r.windows_gui_runtime) { throw 'Installed GUI runtime failed' }
           Get-Content $report
+      - name: Verify installed SDK lifecycle
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'xmeta.RumbleJapanese/current/RumbleJapanese.exe'
           $report = Join-Path $env:RUNNER_TEMP 'installed-lifecycle.json'
           $p = Start-Process -FilePath $exe -ArgumentList @('--verify-lifecycle', ('"' + $report + '"')) -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Installed lifecycle timeout' }
